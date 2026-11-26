@@ -17,7 +17,7 @@
 ```bash
 cd focus-monopoly
 python run.py                     # 默认模拟源：按住空格蓄力
-python -m backend.tests.selftest  # 42 项自检
+python -m backend.tests.selftest  # 103 项自检
 ```
 
 没有设备也能验证完整信号链（合成一段标准 BDF 并回放）：
@@ -26,6 +26,26 @@ python -m backend.tests.selftest  # 42 项自检
 python -m backend.tools.make_test_bdf
 python run.py --config data/test_rest_focus.bdf.config.json
 ```
+
+## 实验机上从零跑通（一键）
+
+仓库自带项目级技能 `.workbuddy/skills/bci-lab-onboard/`：把「刚拉下来」到「接上真机、标定完成」拆成 5 道有客观证据的关。在 WorkBuddy 里打开本仓库后说一句「配置环境」或「连接脑机接口」即可触发；也可以直接跑脚本：
+
+```bash
+python .workbuddy/skills/bci-lab-onboard/scripts/lab.py check --fix   # 关1 体检：Python/依赖/自检/端口/配置
+python .workbuddy/skills/bci-lab-onboard/scripts/lab.py smoke         # 关2 冒烟：真启动一次，核对数据源
+python .workbuddy/skills/bci-lab-onboard/scripts/lab.py anchor --bdf "D:/录制/x.bdf" --rest 60  # 关5 标定锚点
+```
+
+| 关 | 目标 | 通过证据 |
+|---|---|---|
+| 1 体检 | 这台机器能跑项目 | `结论 可以往下走（阻塞 0 项）` |
+| 2 无设备 | 模拟源能玩 | `数据源 simulator:space-hold` + `PASS` |
+| 3 BDF 链路 | 文件→滤波→EI→分数全对 | `数据源 replay:bdf`、EI 约 -3、SQI ≈ 99 |
+| 4 接真机 | 录到一段自己的 BDF | 探针读出 8 个可读通道名 |
+| 5 标定验收 | 分数跟着人走 | 过阈比例合理、`replay:bdf`、自检仍全过 |
+
+接设备的细节（接线表、指示灯、阻抗、软件流程）在技能内 `references/device-jl-eeg-nf-i.md`，长版原理与失败分支见 [`focus-monopoly/docs/真机连接调试指南.md`](focus-monopoly/docs/真机连接调试指南.md)。
 
 ## 三级采集路径
 

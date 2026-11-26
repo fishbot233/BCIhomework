@@ -1,5 +1,7 @@
 # ---- WorkBuddy 项目数据（含会话记忆，不入库）----
-.workbuddy/
+# 但 skills/ 要入库：实验机 clone 下来就能直接用（否则技能不会跟着仓库走）
+.workbuddy/*
+!.workbuddy/skills/
 .rid
 
 # ---- Python ----
@@ -19,6 +21,10 @@ focus-monopoly/data/*.config.json
 focus-monopoly/data/*.csv
 focus-monopoly/data/*.sqlite
 focus-monopoly/data/*.db
+
+# ---- 本机个人配置（每台机器/每个人不同，入库会在 pull 时互相覆盖）----
+focus-monopoly/backend/config/local.json
+focus-monopoly/backend/config/local.json.bak-*
 
 # ---- 大体积媒体（GitHub 不适合放，见 README 说明）----
 *.mp4
