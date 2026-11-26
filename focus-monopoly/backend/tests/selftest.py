@@ -221,9 +221,24 @@ def test_setup():
     ok = eng.start_game(12)
     check(ok and eng.phase == "AWAIT_ROLL", "start_game 后进入掷骰阶段", eng.phase)
     check(eng.max_rounds == 12, "回合数按开局弹窗的输入生效", str(eng.max_rounds))
-    check(len(eng.log) == 1 and eng.log[0]["pid"] == -1,
-          "开局那条日志与具体玩家无关（pid=-1）", str(eng.log))
+    check(len(eng.log) == 2 and eng.log[0]["pid"] == -1,
+          "开局第一条与具体玩家无关（pid=-1）", str(eng.log))
+    check("新回合开始" in eng.log[-1]["text"] and eng.log[-1]["pid"] == 0,
+          "开局最后一条是「你的新回合开始，请开始掷骰」", eng.log[-1]["text"])
     check(not eng.start_game(11), "重复调用 start_game 会被忽略")
+
+    # 「该你了」只对人类说：AI 的回合由它自己的"掷出/到达"开场，多一行反而吵
+    quiet = GameEngine({"max_rounds": 10}, seed=9, n_ai=2)
+    quiet.start_game(10)
+    before = quiet.log_seq
+    quiet.turn_idx = 1
+    quiet._announce_turn()
+    check(quiet.log_seq == before, "轮到 AI 时不发「新回合开始」播报",
+          str(quiet.log_seq - before))
+    quiet.turn_idx = 0
+    quiet._announce_turn()
+    check(quiet.log[-1]["text"].endswith("请开始掷骰") and quiet.log[-1]["kind"] == "ok",
+          "轮到人类时发播报，kind=ok（事件栏按 ok/玩家色高亮）", str(quiet.log[-1]))
 
     # 回合数是手输的，越界要钳住，不能让 UI 的校验成为唯一防线
     lo = GameEngine({"max_rounds": 10}, seed=6, n_ai=1)
@@ -265,6 +280,26 @@ def test_setup():
     eng3.end_turn()
     last = eng3.log[-1]
     check(last["pid"] == 0, "「跳过本回合」记在被跳过的人名下", str(last))
+
+    # AI 打完自己的回合交还给人类时，玩家得在事件栏里看到「该你了」
+    adv = GameEngine({"max_rounds": 10}, seed=12, n_ai=1)
+    adv.start_game(10)
+    adv.turn_idx = len(adv.players) - 1
+    adv.phase = "END_TURN"
+    adv.end_turn()
+    check(adv.turn_idx == 0 and "新回合开始" in adv.log[-1]["text"],
+          "AI 结束回合后，事件栏收到「你的新回合开始」", adv.log[-1]["text"])
+
+    # log_seq 是服务端给 AI 配速用的：log 会被裁到 160 条，
+    # 用 len(log) 的差值算"这一步新增几条"会在裁剪时变成负数
+    seq = GameEngine({"max_rounds": 10}, seed=10, n_ai=2)
+    seq.start_game(10)
+    n0 = seq.log_seq
+    for i in range(200):
+        seq.log_line(f"填充 {i}")
+    check(seq.log_seq == n0 + 200 and len(seq.log) <= 160,
+          "log_seq 统计累计条数，不受日志裁剪影响",
+          f"seq={seq.log_seq} len={len(seq.log)}")
 
 
 def test_engine():

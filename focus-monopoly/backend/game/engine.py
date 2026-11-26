@@ -124,7 +124,20 @@ class GameEngine:
         self.phase = PHASE_ROLL
         self.log_line(f"对局开始，共 {self.max_rounds} 回合，每人 ¥{START_CASH} 起始资金，"
                       f"结束时总资产最多者获胜", pid=-1)
+        self._announce_turn()
         return True
+
+    def _announce_turn(self) -> None:
+        """轮到玩家时报一句"该你了"。
+
+        只对人类说：AI 的回合由它自己的"掷出 / 到达"开场，多加一行反而吵。
+        事件栏一次只显示一条、每条停留一秒，这句话是玩家唯一能确认
+        "可以动手了"的信号——不看按钮也该知道轮到自己。
+        """
+        p = self.current
+        if p.is_ai:
+            return
+        self.log_line(f"{p.name}的新回合开始，请开始掷骰", "ok", pid=p.pid)
 
     # ------------------------------------------------------------------ 工具
     @property
@@ -145,6 +158,15 @@ class GameEngine:
                          "pid": int(actor), "r": int(self.round)})
         if len(self.log) > 160:
             del self.log[:60]
+
+    @property
+    def log_seq(self) -> int:
+        """至今产生过的事件总数（含已被裁掉的历史）。
+
+        用 `len(log)` 判"这一步新增了几条"是不成立的——`log` 会被裁到 160 条，
+        裁剪一次差值就错成负数。服务端拿这个数给 AI 的出招节奏配速。
+        """
+        return self._seq
 
     def owner_of(self, idx: int) -> Player | None:
         for p in self.players:
@@ -575,6 +597,7 @@ class GameEngine:
             self.check_over()
             return
         self.phase = PHASE_ROLL
+        self._announce_turn()
 
     def finish_by_wealth(self) -> None:
         alive = self.alive_players() or self.players

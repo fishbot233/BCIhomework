@@ -718,12 +718,12 @@ function paintBoard(game){
 
 /* ============================== 事件栏 ============================== */
 /* 一次只留一条：新事件从下面顶进来，旧的同时往上去。
-   服务端一秒内能连抛好几条（掷骰 → 移动 → 到达 → 买入），所以这里排一个队，
-   每条至少停留 EV_HOLD 毫秒再换下一条——需求里"动作动画之间留 0.5 秒缓冲"
-   就落在这儿。弹窗也等这个队排空再弹：否则玩家先看到「买入？」，
-   却没看见「到达恭王府」。 */
-const EV_HOLD = 560;      // 正常节奏，一条一停
-const EV_FAST = 300;      // 队列积压时提速，别让播报落后棋盘太远
+   服务端一步能连抛好几条（掷出 → 移动 → 到达 → 买入），这里排一个队，
+   每条停满 EV_HOLD 再换下一条，事件就变成"逐个滚进来"而不是一坨同时出现。
+   后端 Session._pump_ai 按同一秒数给 AI 配速（config: event_hold_s），
+   两边取值必须一致——否则前端还在播、后端已经跑到下一个人了。
+   弹窗也要等这个队排空：否则玩家先看到「买入？」，却没看见「到达恭王府」。 */
+const EV_HOLD = 1000;     // 每条事件的独享时间：一秒
 const EV_MAXQ = 6;
 
 let evSeq = -1;
@@ -773,15 +773,14 @@ function paintLog(game){
 function pumpEvents(players){
   clearTimeout(evPumpTimer);
   if(!evQueue.length) return;
-  const hold = evQueue.length > 2 ? EV_FAST : EV_HOLD;
-  const wait = evShownAt + hold - performance.now();
+  const wait = evShownAt + EV_HOLD - performance.now();
   if(wait > 0){
     evPumpTimer = setTimeout(() => pumpEvents(players), wait);
     return;
   }
   pushEvent(evQueue.shift(), false, players);
   evShownAt = performance.now();
-  if(evQueue.length) evPumpTimer = setTimeout(() => pumpEvents(players), hold);
+  if(evQueue.length) evPumpTimer = setTimeout(() => pumpEvents(players), EV_HOLD);
 }
 
 /* 动作还在播（棋子没走完 / 队列里还有自己的事件）就先别弹窗 */

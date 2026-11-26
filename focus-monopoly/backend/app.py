@@ -82,6 +82,9 @@ class Session:
         self.tick_hz = int(cfg["server"].get("tick_hz", 20))
         self.sse_hz = int(cfg["server"].get("sse_hz", 10))
         self.ai_delay = float(cfg["game"].get("ai_delay_s", 0.9))
+        # 事件栏一条停留多久。AI 的节奏按它配速，两边必须是同一个数，
+        # 否则前端还没播完、后端已经跑到下一个玩家了。
+        self.event_hold = float(cfg["game"].get("event_hold_s", 1.0))
         # 上一局选的回合数：重开时作为默认值带回开局弹窗
         self.max_rounds_pref = int(cfg["game"].get("max_rounds", 10))
 
@@ -117,6 +120,9 @@ class Session:
         self._seq = 0
         self.last_result: Optional[dict] = None
         self.ai_timer = 0.0
+        # AI 出下一步之前要等的秒数：每次动作产生几条事件就等几个 event_hold，
+        # 让服务端的出招节奏和前端「一条停一秒」的播报节奏对齐（见 _pump_ai）
+        self.ai_wait = self.ai_delay
         self.started = time.monotonic()
         self._t_prev = time.monotonic()
 
@@ -509,16 +515,24 @@ class Session:
         g = self.engine
         if g.winner is not None or not g.is_ai_turn():
             self.ai_timer = 0.0
+            self.ai_wait = self.ai_delay
             return
         self.ai_timer += dt
-        # 小游戏阶段给一点停顿，否则 AI 那一步会瞬间跳过、日志来不及读
-        if self.ai_timer < self.ai_delay:
+        if self.ai_timer < self.ai_wait:
             return
         self.ai_timer = 0.0
 
+        before = g.log_seq
         act = g.ai_act()
         if act == "end":
             self._after_end_turn()
+
+        # 这一步吐出几条事件，就等几个「一秒」再走下一步。
+        # AI 一步常常连抛三条（掷出 → 移动 → 到达），若只按 ai_delay 走，
+        # 事件栏会积压成流水账、玩家一个也读不完；按事件数配速之后，
+        # 每条事件都能独占整秒——这也是设计说明书里"事件逐个滚动出现"的实现。
+        fresh = max(0, g.log_seq - before)
+        self.ai_wait = max(self.ai_delay, fresh * self.event_hold)
 
     def _after_end_turn(self) -> None:
         rest = self.engine.take_rest()
@@ -608,6 +622,8 @@ class Session:
         self.minigame = None
         self.armed = False
         self.fsm.reset()
+        self.ai_timer = 0.0
+        self.ai_wait = self.ai_delay
         self.toast(f"第 1/{n} 回合，你先手——点「开始掷骰」", "ok")
 
     def _game_action(self, cmd: dict) -> None:
@@ -654,6 +670,7 @@ class Session:
         self.last_result = None
         self.curve.clear()
         self.ai_timer = 0.0
+        self.ai_wait = self.ai_delay
         fn = getattr(self.adapter, "reset", None)
         if callable(fn):
             fn()

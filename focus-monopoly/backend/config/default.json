@@ -77,7 +77,8 @@
     "n_ai": 2,
     "difficulty": "normal",
     "max_rounds": 10,
-    "ai_delay_s": 0.9
+    "ai_delay_s": 0.9,
+    "event_hold_s": 1.0
   },
   "minigame": {
     "_note": "两个小游戏轮流出现在 13 号（赛车）与 24 号（拔河）格。无脑机时赛车用左右方向键、拔河用空格键。",
