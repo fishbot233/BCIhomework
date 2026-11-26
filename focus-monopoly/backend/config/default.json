@@ -1,0 +1,83 @@
+{
+  "_note": "所有可调参数集中在此。设计文档中的标称值写在 _spec 字段，demo 为了可演示做了缩短。",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8777,
+    "tick_hz": 20,
+    "sse_hz": 10
+  },
+  "device": {
+    "_note": "simulator = 空格蓄力模拟；bdf = 回放 BDF 文件；hid = 真实设备（当前仅枚举，解析未实现）",
+    "mode": "simulator",
+    "bdf_path": null,
+    "bdf_speed": 1.0,
+    "hid_vid": null,
+    "hid_pid": null,
+    "simulator_seed": 20260101
+  },
+  "simulator": {
+    "_note": "一阶惯性 + 天花板随保持时长衰减，模拟疲劳。数值经手调，使「按下约 1.0 s 起检定，松开约 0.8 s 落骰」。",
+    "baseline": 35.0,
+    "ceil_max": 88.0,
+    "ceil_sag": 8.0,
+    "sag_time": 30.0,
+    "tau_up": 0.45,
+    "tau_down": 0.11,
+    "noise_sd": 2.2
+  },
+  "fsm": {
+    "dwell_in_s": 0.75,
+    "dwell_out_s": 0.6,
+    "t_min_s": 3.0,
+    "t_max_s": 12.0,
+    "t_warn_s": 9.0,
+    "t_cool_s": 1.5,
+    "sqi_min": 40.0,
+    "sigma_ref": 10.0
+  },
+  "thresholds": {
+    "_note": "未做校准时的默认阈值；校准后由 Calibrator 覆盖，再被疲劳抬升。",
+    "default_enter": 60.0,
+    "default_exit": 50.0
+  },
+  "calibration": {
+    "_note": "spec 为 60 s 静息 + 90 s 专注；demo 缩短到 8 + 10 秒，保持流程可演示。",
+    "enabled": false,
+    "rest_s": 8.0,
+    "focus_s": 10.0,
+    "skip_head_s": 1.5,
+    "spec": {
+      "rest_s": 60.0,
+      "focus_s": 90.0,
+      "skip_head_s": 15.0
+    }
+  },
+  "fatigue": {
+    "_note": "疲劳不扣骰点，只抬阈值。demo 调高了累积系数，使一局内能明显看到门槛上移。",
+    "gain": 1.6,
+    "decay_per_turn": 3.0,
+    "th_gain": 15.0,
+    "exit_gain": 6.0
+  },
+  "processing": {
+    "_note": "仅在 raw 设备（BDF 回放 / 真实放大器）路径下生效。",
+    "fs": 256.0,
+    "window_s": 1.0,
+    "step_s": 0.25,
+    "band_lo": 0.5,
+    "band_hi": 45.0,
+    "notch": 50.0,
+    "ei_rest": -1.2,
+    "ei_focus": 0.2
+  },
+  "game": {
+    "n_ai": 2,
+    "difficulty": "normal",
+    "max_rounds": 60,
+    "ai_delay_s": 0.9
+  },
+  "storage": {
+    "enabled": false,
+    "path": "storage/focus-monopoly.db"
+  }
+}
