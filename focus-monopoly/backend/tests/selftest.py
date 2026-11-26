@@ -218,12 +218,32 @@ def test_setup():
           "SETUP 阶段掷骰无效（防止绕过开局弹窗）")
     check(not eng.is_ai_turn(), "SETUP 阶段 AI 不动")
 
-    ok = eng.start_game(8)
+    ok = eng.start_game(12)
     check(ok and eng.phase == "AWAIT_ROLL", "start_game 后进入掷骰阶段", eng.phase)
-    check(eng.max_rounds == 8, "回合数按开局弹窗的选择生效", str(eng.max_rounds))
+    check(eng.max_rounds == 12, "回合数按开局弹窗的输入生效", str(eng.max_rounds))
     check(len(eng.log) == 1 and eng.log[0]["pid"] == -1,
           "开局那条日志与具体玩家无关（pid=-1）", str(eng.log))
-    check(not eng.start_game(12), "重复调用 start_game 会被忽略")
+    check(not eng.start_game(11), "重复调用 start_game 会被忽略")
+
+    # 回合数是手输的，越界要钳住，不能让 UI 的校验成为唯一防线
+    lo = GameEngine({"max_rounds": 10}, seed=6, n_ai=1)
+    lo.start_game(5)
+    check(lo.max_rounds == 10, "小于 10 的输入钳到 10", str(lo.max_rounds))
+    hi = GameEngine({"max_rounds": 10}, seed=7, n_ai=1)
+    hi.start_game(300)
+    check(hi.max_rounds == 99, "大于 99 的输入钳到 99", str(hi.max_rounds))
+
+    # 落点事件必须写明「谁 到达 哪」：事件栏一次只显示一行，看不到上一句
+    who = GameEngine({"max_rounds": 10}, seed=8, n_ai=2)
+    who.start_game(10)
+    who.turn_idx = 1
+    ai = who.players[1]
+    ai.pos = 0
+    who._move_to(ai, 1)
+    line = who.log[-1]["text"]
+    check(ai.name in line and BOARD[1].name in line,
+          "AI 的落点事件写明是谁到了哪块地", line)
+    check(who.log[-1]["pid"] == ai.pid, "落点事件的行列者是该 AI", str(who.log[-1]))
 
     eng2 = GameEngine({"max_rounds": 10}, seed=4, n_ai=2)
     eng2.start_game()

@@ -596,12 +596,12 @@ class Session:
             self._reset()
 
     def _start_game(self, rounds) -> None:
-        """开局：确定回合数并离开 SETUP。"""
+        """开局：确定回合数并离开 SETUP。回合数由玩家手输，10–99。"""
         try:
             n = int(rounds) if rounds else self.max_rounds_pref
         except (TypeError, ValueError):
             n = self.max_rounds_pref
-        n = max(4, min(20, n))
+        n = max(10, min(99, n))
         if not self.engine.start_game(n):
             return                    # 已经在进行中，忽略重复点击
         self.max_rounds_pref = n

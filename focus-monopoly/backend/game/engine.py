@@ -113,14 +113,14 @@ class GameEngine:
     def start_game(self, rounds: int | None = None) -> bool:
         """离开 SETUP，正式开始。
 
-        回合数在开局前选（设计 5.1 的开局弹窗）：它同时决定「什么时候结算」
+        回合数由玩家在开局弹窗里手动输入（10–99）：它同时决定"什么时候结算"
         和界面上的 ROUND x/y。放在 SETUP 之后的理由很实际——构造函数里
         不该有副作用，重开一局时才能干净地回到同样的等待状态。
         """
         if self.phase != PHASE_SETUP:
             return False
         if rounds:
-            self.max_rounds = max(4, min(20, int(rounds)))
+            self.max_rounds = max(10, min(99, int(rounds)))
         self.phase = PHASE_ROLL
         self.log_line(f"对局开始，共 {self.max_rounds} 回合，每人 ¥{START_CASH} 起始资金，"
                       f"结束时总资产最多者获胜", pid=-1)
@@ -188,16 +188,21 @@ class GameEngine:
         if wrapped or (p.pos == 0 and steps > 0):
             p.cash += GO_SALARY
             self.log_line(f"{p.name} 经过起点，领取 ¥{GO_SALARY}", "money")
-        self.log_line(f"{p.name} 移动 {steps} 格，到达「{BOARD[p.pos].name}」")
+        self.log_line(f"{p.name} 移动 {steps} 格")
         self._land(p)
 
     def _move_to(self, p: Player, idx: int):
         p.pos = int(idx) % LEN
-        self.log_line(f"{p.name} 移动到「{BOARD[p.pos].name}」")
+        self.log_line(f"{p.name} 被移到「{BOARD[p.pos].name}」")
         self._land(p)
 
     # ------------------------------------------------------------------ 落点
     def _land(self, p: Player):
+        """结算落点。
+
+        每条日志都以"{谁} 到达「哪」"开头：事件栏一次只显示一行，
+        不写名字的话玩家只看到"「恭王府」无主，可买入"，却不知道是谁在买。
+        """
         sq = BOARD[p.pos]
         self.phase = PHASE_END       # 默认无事；下面任何分支可以改写
 
@@ -209,20 +214,21 @@ class GameEngine:
                                     "name": sq.name, "kind": sq.kind,
                                     "rent": sq.rents[0] if sq.rents else 0}
                     self.phase = PHASE_BUY
-                    self.log_line(f"「{sq.name}」无主，售价 ¥{sq.price}，可买入")
+                    self.log_line(f"{p.name} 到达「{sq.name}」，无主，售价 ¥{sq.price}")
                 else:
-                    self.log_line(f"「{sq.name}」售价 ¥{sq.price}，现金不足，放弃")
+                    self.log_line(f"{p.name} 到达「{sq.name}」，售价 ¥{sq.price}，现金不足")
             elif owner.pid == p.pid:
                 if sq.kind != "property":
-                    self.log_line(f"「{sq.name}」是自己的生意，自用不付费")
+                    self.log_line(f"{p.name} 到达自己的「{sq.name}」，自用不付费")
                     return
                 lv = int(p.props[sq.idx].get("level", 1))
                 if lv >= economy.MAX_LEVEL:
-                    self.log_line(f"「{sq.name}」已到三级，无需再投入")
+                    self.log_line(f"{p.name} 到达自己的「{sq.name}」，已到三级")
                     return
                 fee = economy.upgrade_fee(sq, lv)
                 if p.cash < fee:
-                    self.log_line(f"「{sq.name}」可升级，但现金不足（需 ¥{fee}）")
+                    self.log_line(f"{p.name} 到达自己的「{sq.name}」，"
+                                  f"升级需 ¥{fee}，现金不足")
                     return
                 self.pending = {
                     "type": "upgrade", "idx": sq.idx, "name": sq.name,
@@ -231,13 +237,14 @@ class GameEngine:
                     "rentNext": economy.rent_of(sq, lv + 1),
                 }
                 self.phase = PHASE_UPGRADE
-                self.log_line(f"「{sq.name}」可升级至 {lv + 1} 级，费用 ¥{fee}")
+                self.log_line(f"{p.name} 到达自己的「{sq.name}」，"
+                              f"可升级至 L{lv + 1}，费用 ¥{fee}")
             else:
                 if sq.kind == "property":
                     lv = int(owner.props[sq.idx].get("level", 1))
                     rent = economy.rent_of(sq, lv)
-                    self.log_line(f"「{sq.name}」为 {owner.name} 所有（L{lv}），"
-                                  f"观光费 ¥{rent}")
+                    self.log_line(f"{p.name} 到达「{sq.name}」，属 {owner.name}"
+                                  f"（L{lv}），观光费 ¥{rent}")
                     self._pay(p, rent, owner, f"{sq.name} 观光费（L{lv}）")
                 else:
                     res = economy.wheel_spin(sq.kind, self.rng.randrange(economy.SECTORS))
@@ -254,7 +261,8 @@ class GameEngine:
             self.pending = {"type": "minigame", "idx": sq.idx, "game": kind,
                             "title": title, "reward": self._minigame_reward()}
             self.phase = PHASE_MINIGAME
-            self.log_line(f"到达小游戏格：{title}（奖金 ¥{self._minigame_reward()}，失败无惩罚）")
+            self.log_line(f"{p.name} 到达小游戏格：{title}"
+                          f"（奖金 ¥{self._minigame_reward()}，失败无惩罚）")
             return
 
         if sq.kind == "gotojail":
@@ -282,11 +290,12 @@ class GameEngine:
             "sector": res["sector"], "label": res["label"],
             "amount": res["amount"], "free": res["free"],
             "owner": owner.name, "visitor": visitor.name,
+            "pid": visitor.pid,          # 前端据此判断要不要弹转盘
             "pause": res.get("pause", 0),
         }
         self.log_line(f"{visitor.name} 在「{sq.name}」转盘：{res['label']}", "card")
         if res["free"]:
-            self.log_line("指针落在免单扇区，无需支付")
+            self.log_line(f"{visitor.name} 免单，无需支付")
             return
         if res.get("pause"):
             visitor.skip_turns += int(res["pause"])
@@ -305,6 +314,7 @@ class GameEngine:
             "id": self._seq + 1, "cardId": card["id"], "text": card["text"],
             "kind": kind, "delta": eff.get("delta", 0),
             "turns": eff.get("turns", 0), "player": p.name,
+            "pid": p.pid,                # 前端据此判断要不要弹命运卡
         }
         self.log_line(f"{p.name} 抽到命运：{card['text']}", "card")
 

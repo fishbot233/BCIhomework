@@ -88,33 +88,65 @@
     padding:clamp(8px,1.4vh,18px) clamp(10px,1.6vw,26px);
     gap:clamp(6px,1.1vh,12px);
   }
-  /* ---------- 事件栏：一次只显示一条，新的把旧的顶上去 ---------- */
-  .evbar{
-    flex:0 0 auto;display:flex;align-items:center;gap:10px;
-    border-bottom:1px dashed rgba(150,132,96,.42);padding-bottom:4px;
-  }
-  .evlog{position:relative;flex:1 1 auto;min-width:0;height:1.95em;overflow:hidden;}
-  .evrow{
-    position:absolute;left:0;right:0;top:0;
-    font-size:clamp(11px,1.02vw,14px);line-height:1.95em;font-weight:600;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-    transform:translateY(118%);opacity:0;
-    transition:transform .36s cubic-bezier(.22,.85,.25,1), opacity .3s ease;
-  }
-  .evrow.in{transform:translateY(0);opacity:1;}
-  .evrow.out{transform:translateY(-118%);opacity:0;}
+  /* 上半区：左上留给事件播报，右下一张小资产表 */
+  .topzone{flex:1 1 auto;min-height:0;display:flex;align-items:flex-end;
+    gap:clamp(10px,1.5vw,22px);}
+  .evzone{flex:1 1 auto;min-width:0;align-self:stretch;display:flex;flex-direction:column;}
+  .evhead{display:flex;align-items:center;gap:10px;flex:0 0 auto;}
+  .evtitle{font-size:clamp(8.5px,.68vw,9.5px);letter-spacing:.26em;color:#a1937a;}
   .evmore{
-    flex:0 0 auto;border:1px solid rgba(150,132,96,.5);background:rgba(255,255,255,.5);
+    margin-left:auto;border:1px solid rgba(150,132,96,.5);background:rgba(255,255,255,.5);
     color:#6b5f49;border-radius:20px;padding:3px 11px;font:inherit;
     font-size:clamp(9px,.72vw,10.5px);letter-spacing:.04em;cursor:pointer;white-space:nowrap;
     transition:.14s background,.14s border-color,.14s color;
   }
   .evmore:hover{background:#fffdf4;border-color:#c9a24a;color:#3c3428;}
 
-  .statrow{display:flex;align-items:center;gap:clamp(8px,1.4vw,20px);flex:0 0 auto;}
+  /* 事件栏：一次只显示一条，新的把旧的顶上去。
+     字号放到 clamp(15,…,23px)、并在整块左上方区域里垂直居中——它现在
+     是这个区域的主角，不是角落里的跑马灯。 */
+  .evlog{
+    position:relative;flex:0 0 auto;min-width:0;
+    margin:clamp(8px,2.6vh,22px) 0 auto;
+    font-size:clamp(16px,1.82vw,26px);height:1.5em;overflow:hidden;
+  }
+  .evrow{
+    position:absolute;left:0;right:0;top:0;
+    font-size:1em;line-height:1.5em;font-weight:700;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    transform:translateY(120%);opacity:0;
+    transition:transform .36s cubic-bezier(.22,.85,.25,1), opacity .3s ease;
+  }
+  .evrow.in{transform:translateY(0);opacity:1;}
+  .evrow.out{transform:translateY(-120%);opacity:0;}
+
+  .assetbox{
+    flex:0 0 auto;align-self:flex-end;
+    min-width:clamp(158px,15.5vw,216px);
+    background:rgba(255,255,255,.48);
+    border:1px solid rgba(150,132,96,.3);border-radius:8px;
+    padding:7px 10px 8px;
+  }
+  .abox-head{display:flex;align-items:center;gap:6px;padding-bottom:3px;margin-bottom:3px;
+    border-bottom:1px solid rgba(150,132,96,.22);
+    font-size:clamp(8px,.62vw,9px);letter-spacing:.14em;color:#a1937a;}
+  .abox-head .c{flex:1;text-align:right;}
+  .abox-head .t{flex:0 0 auto;min-width:46px;text-align:right;}
+  .arow{display:flex;align-items:center;gap:6px;padding:2px 0;border-radius:4px;
+    font-size:clamp(9.5px,.76vw,11px);color:#5c5344;}
+  .arow i{width:7px;height:7px;border-radius:50%;flex:0 0 7px;}
+  .arow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .arow .cash{flex:0 0 auto;color:#a1937a;font-variant-numeric:tabular-nums;font-size:.92em;}
+  .arow .tot{flex:0 0 auto;min-width:46px;text-align:right;font-weight:800;color:#3c3428;
+    font-variant-numeric:tabular-nums;}
+  .arow.act{background:rgba(217,164,65,.18);}
+  .arow.dead{opacity:.42;}
+
+  .statrow{display:flex;align-items:center;gap:clamp(8px,1.4vw,20px);flex:0 0 auto;
+    border-top:1px dashed rgba(150,132,96,.38);padding-top:clamp(4px,.8vh,8px);}
   .roundbox{display:flex;align-items:baseline;gap:7px;}
   .rlabel{font-size:clamp(9px,.72vw,10px);letter-spacing:.24em;color:#a1937a;}
-  .roundbox b{font-size:clamp(20px,2.1vw,30px);font-weight:800;color:#3c3428;line-height:1;
+  .roundbox b{font-size:clamp(18px,1.9vw,27px);font-weight:800;color:#3c3428;line-height:1;
     font-variant-numeric:tabular-nums;}
   .roundbox small{font-size:clamp(11px,.92vw,13px);font-weight:700;color:#9c8f76;
     font-variant-numeric:tabular-nums;}
@@ -128,52 +160,10 @@
     box-shadow:0 0 0 2px rgba(255,255,255,.75);}
   .turnpill b{font-weight:800;color:#3c3428;white-space:nowrap;}
 
-  /* ---------- 四家态势：颜色 = 棋子颜色 = 事件栏颜色 ---------- */
-  .roster{flex:1 1 auto;min-height:0;display:flex;gap:clamp(6px,.9vw,12px);
-    align-items:stretch;padding:2px 0;}
-  .pcard{
-    position:relative;flex:1 1 0;min-width:0;
-    display:flex;flex-direction:column;gap:1px;
-    border-radius:10px;padding:clamp(6px,.9vh,10px) clamp(7px,.85vw,12px)
-      clamp(6px,.9vh,10px) clamp(11px,1vw,15px);
-    background:rgba(255,255,255,.55);border:1px solid rgba(150,132,96,.28);
-    transition:.18s border-color,.18s background,.18s box-shadow;
-  }
-  .pcard::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--pc);}
-  .pcard.act{background:#fffdf5;border-color:#c9a24a;
-    box-shadow:0 0 0 2px rgba(217,164,65,.26), 0 6px 18px rgba(120,96,40,.16);}
-  .pcard.dead{opacity:.45;}
-  .pcard .pn{display:flex;align-items:center;gap:5px;font-size:clamp(10px,.85vw,12px);
-    font-weight:800;color:#3c3428;white-space:nowrap;overflow:hidden;}
-  .pcard .pn i{width:7px;height:7px;border-radius:50%;flex:0 0 7px;}
-  .pcard .pn em{font-style:normal;font-size:clamp(8px,.64vw,9px);font-weight:700;
-    background:#d9a441;color:#2a1f06;border-radius:5px;padding:0 5px;letter-spacing:.04em;flex:0 0 auto;}
-  .pcard .pk{font-size:clamp(8.5px,.68vw,9.5px);color:#a1937a;letter-spacing:.14em;margin-top:3px;}
-  .pcard .pv{font-size:clamp(14px,1.35vw,20px);font-weight:800;color:#3c3428;line-height:1.15;
-    font-variant-numeric:tabular-nums;}
-  .pcard .pbar{height:4px;border-radius:2px;background:rgba(120,105,78,.18);
-    margin-top:5px;overflow:hidden;}
-  .pcard .pbar i{display:block;height:100%;border-radius:2px;background:var(--pc);}
-  .pcard .pm{font-size:clamp(9px,.72vw,10.5px);color:#8a7c62;font-variant-numeric:tabular-nums;
-    margin-top:5px;}
-  .pcard .pchips{flex:1 1 auto;min-height:0;overflow:hidden;margin-top:7px;
-    display:flex;flex-wrap:wrap;gap:3px;align-content:flex-start;}
-  .pcard .chip{
-    font-size:clamp(8.5px,.68vw,10px);line-height:1.55;padding:0 5px;border-radius:4px;
-    background:rgba(255,255,255,.8);
-    border:1px solid rgba(150,132,96,.32);border-left:3px solid var(--pc);
-    color:#4a4235;white-space:nowrap;
-  }
-  .pcard .chip b{font-weight:800;color:#7c6a44;margin-left:2px;}
-  .pcard .noprop{font-size:clamp(8.5px,.68vw,10px);color:#b0a48d;padding-top:2px;}
-  .pcard .pwhere{margin-top:auto;padding-top:5px;font-size:clamp(9px,.7vw,10px);color:#8a7c62;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .pcard .pwhere b{color:#6b5f49;font-weight:700;}
-
   .rollzone{flex:0 0 auto;display:flex;align-items:center;gap:clamp(10px,1.6vw,22px);
-    height:clamp(62px,9.6vh,94px);}
+    height:clamp(70px,12vh,116px);}
   .die{
-    width:clamp(56px,7vw,84px);height:clamp(56px,7vw,84px);border-radius:clamp(12px,1.6vw,18px);
+    width:clamp(62px,7.8vw,96px);height:clamp(62px,7.8vw,96px);border-radius:clamp(13px,1.7vw,20px);
     background:linear-gradient(160deg,#fffdf6,#d9cfb6);color:#241f16;
     display:flex;align-items:center;justify-content:center;flex:0 0 auto;
     font-size:clamp(28px,3.6vw,48px);font-weight:800;line-height:1;
@@ -190,7 +180,7 @@
   }
   .gaugewrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;}
   .gaugebar{
-    position:relative;height:clamp(12px,1.5vh,17px);border-radius:9px;overflow:hidden;
+    position:relative;height:clamp(13px,1.8vh,20px);border-radius:10px;overflow:hidden;
     background:rgba(120,105,78,.22);border:1px solid rgba(150,132,96,.35);
   }
   .gfill{
@@ -303,17 +293,19 @@
   .rankrow .n{flex:1;}
   .rankrow .v{font-variant-numeric:tabular-nums;font-weight:700;}
 
-  /* 开局弹窗 */
-  .ruleline{position:relative;padding-left:15px;margin-top:7px;}
-  .ruleline::before{content:"";position:absolute;left:0;top:.62em;width:5px;height:5px;
-    border-radius:50%;background:#d9a441;}
-  .roundpick{display:flex;gap:8px;margin-top:8px;}
-  .roundpick button{
-    flex:1;border:1px solid #2d3543;background:#1e2430;color:#c3cad8;border-radius:10px;
-    padding:9px 0;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;transition:.14s;
+  /* 开局弹窗：只填一个数字 */
+  .roundinput{display:flex;align-items:center;gap:11px;margin-top:16px;}
+  .roundinput input{
+    flex:0 0 auto;width:132px;background:#0f131b;border:1px solid #2d3543;border-radius:10px;
+    color:var(--txt);font:inherit;font-size:30px;font-weight:800;text-align:center;
+    padding:7px 10px;font-variant-numeric:tabular-nums;outline:none;
+    -webkit-appearance:none;appearance:textfield;transition:.14s border-color,.14s box-shadow;
   }
-  .roundpick button:hover{border-color:#3a4356;background:#242b39;}
-  .roundpick button.on{background:rgba(217,164,65,.16);border-color:var(--gold);color:var(--gold);}
+  .roundinput input::-webkit-outer-spin-button,
+  .roundinput input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0;}
+  .roundinput input:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(217,164,65,.16);}
+  .roundinput span{font-size:13px;color:var(--dim);}
+  .mhint{margin-top:9px;font-size:11.5px;color:var(--dim2);}
 
   /* 完整记录 */
   .logmodal{width:min(660px,92vw);max-height:min(78vh,640px);display:flex;flex-direction:column;}
@@ -530,9 +522,15 @@ function buildBoard(){
   const center = document.createElement("div");
   center.className = "center";
   center.innerHTML =
-    '<div class="evbar">'
-    +   '<div class="evlog" id="evlog"></div>'
-    +   '<button class="evmore" id="evMore">全部记录</button>'
+    '<div class="topzone">'
+    +   '<div class="evzone">'
+    +     '<div class="evhead">'
+    +       '<span class="evtitle">EVENT</span>'
+    +       '<button class="evmore" id="evMore">全部记录</button>'
+    +     '</div>'
+    +     '<div class="evlog" id="evlog"></div>'
+    +   '</div>'
+    +   '<div class="assetbox" id="assetBox"></div>'
     + '</div>'
     + '<div class="statrow">'
     +   '<div class="roundbox">'
@@ -541,7 +539,6 @@ function buildBoard(){
     +   '</div>'
     +   '<div class="turnpill" id="turnPill"><i></i><b>未开始</b></div>'
     + '</div>'
-    + '<div class="roster" id="roster"></div>'
     + '<div class="rollzone">'
     +   '<div class="die" id="die">–</div>'
     +   '<div class="gaugewrap">'
@@ -720,11 +717,21 @@ function paintBoard(game){
 }
 
 /* ============================== 事件栏 ============================== */
-/* 一次只留一条：新事件从下面顶进来，旧的同时往上去。这样在 10 Hz 的推送里
-   也读得完——比五行同时刷、眼睛追不上要清楚。完整记录在右边的按钮里。 */
+/* 一次只留一条：新事件从下面顶进来，旧的同时往上去。
+   服务端一秒内能连抛好几条（掷骰 → 移动 → 到达 → 买入），所以这里排一个队，
+   每条至少停留 EV_HOLD 毫秒再换下一条——需求里"动作动画之间留 0.5 秒缓冲"
+   就落在这儿。弹窗也等这个队排空再弹：否则玩家先看到「买入？」，
+   却没看见「到达恭王府」。 */
+const EV_HOLD = 560;      // 正常节奏，一条一停
+const EV_FAST = 300;      // 队列积压时提速，别让播报落后棋盘太远
+const EV_MAXQ = 6;
+
 let evSeq = -1;
 let evSeeded = false;
+let evQueue = [];
+let evShownAt = -1e9;
 let evTimer = null;
+let evPumpTimer = null;
 let logOpen = false;
 
 function pidColor(pid, players){
@@ -738,17 +745,57 @@ function paintLog(game){
   if(!log.length){                    // 还没开局：占位一行，免得空着像坏了
     if(!evSeeded){
       evSeeded = true;
-      pushEvent({text: "准备开局 —— 选好回合数后点「开始对局」", pid: -1}, true);
+      pushEvent({text: "准备开局 —— 输入回合数后点「开始对局」", pid: -1}, true);
     }
     return;
   }
-  const last = log[log.length - 1];
-  if(last.seq === evSeq) return;
-  const instant = !evSeeded;          // 初次渲染 / 刷新页面后第一条不过场
-  evSeeded = true;
-  evSeq = last.seq;
-  pushEvent(last, instant, game.players);
+  const fresh = log.filter(e => e.seq > evSeq);
+  if(!fresh.length) return;
+  evSeq = fresh[fresh.length - 1].seq;
+
+  if(!evSeeded){                      // 首次渲染：只显示最后一条，不回放历史
+    evSeeded = true;
+    pushEvent(fresh[fresh.length - 1], true, game.players);
+    return;
+  }
+
+  // 轮到玩家自己时，让还没播完的 AI 旧事件让位——自己的动作必须先看到。
+  // 完整记录仍在「全部记录」里，不会丢。
+  if(fresh.some(e => e.pid === 0)){
+    evQueue = evQueue.filter(e => e.pid === 0 || e.pid < 0);
+  }
+  evQueue.push(...fresh);
+  if(evQueue.length > EV_MAXQ) evQueue = evQueue.slice(-EV_MAXQ);
+  pumpEvents(game.players);
   if(logOpen) loadLog();              // 面板开着就跟着长
+}
+
+function pumpEvents(players){
+  clearTimeout(evPumpTimer);
+  if(!evQueue.length) return;
+  const hold = evQueue.length > 2 ? EV_FAST : EV_HOLD;
+  const wait = evShownAt + hold - performance.now();
+  if(wait > 0){
+    evPumpTimer = setTimeout(() => pumpEvents(players), wait);
+    return;
+  }
+  pushEvent(evQueue.shift(), false, players);
+  evShownAt = performance.now();
+  if(evQueue.length) evPumpTimer = setTimeout(() => pumpEvents(players), hold);
+}
+
+/* 动作还在播（棋子没走完 / 队列里还有自己的事件）就先别弹窗 */
+function pawnsBusy(){
+  return Object.keys(pawns).some(k => {
+    const st = pawns[k];
+    return st && (st.queue.length > 0 || st.timer);
+  });
+}
+
+function pacedReady(){
+  if(pawnsBusy()) return false;
+  if(evQueue.some(e => e.pid === 0 || e.pid < 0)) return false;
+  return performance.now() - evShownAt >= 500;
 }
 
 function pushEvent(entry, instant, players){
@@ -772,8 +819,7 @@ function pushEvent(entry, instant, players){
   }, 440);
 }
 
-/* ---- 完整记录面板 ---- */
-function openLog(){
+/* ---- 完整记录面板 ---- */function openLog(){
   $("logBox").innerHTML = '<div class="mtitle">对局记录</div>'
     + '<div class="msub" id="logSub">读取中…</div>'
     + '<div class="loglist" id="logList"></div>'
@@ -845,43 +891,23 @@ function paintStatus(game){
 
 function paintRoster(game){
   const sig = game.players.map(p =>
-    [p.pid, p.name, p.cash, p.totalAsset, p.propCount, p.pos,
-     p.alive ? 1 : 0, p.skipTurns, p.color].join(":")
+    [p.pid, p.name, p.cash, p.totalAsset, p.alive ? 1 : 0, p.color].join(":")
   ).join("|") + "#" + game.current + "#" + game.phase;
 
-  repaint("roster", sig, () => {
-    const top = Math.max(1, ...game.players.map(p => p.totalAsset || 0));
-    $("roster").innerHTML = game.players.map(p => {
-      const act = p.pid === game.current
-        && game.phase !== "GAME_OVER" && game.phase !== "SETUP";
-      const sq = BOARD[p.pos];
-      const where = p.alive ? (sq ? sq.name : "—") : "已出局";
-      const pct = clamp((p.totalAsset || 0) / top * 100, 0, 100);
-      const ids = Object.keys(p.props || {}).map(Number)
-        .sort((a, b) => (BOARD[b] ? BOARD[b].price : 0) - (BOARD[a] ? BOARD[a].price : 0));
-      const chips = ids.length
-        ? ids.map(i => {
-            const s2 = BOARD[i];
-            if(!s2) return "";
-            const lv = s2.kind === "property" ? (p.props[String(i)] || {}).level || 1 : 0;
-            return '<span class="chip">' + esc(s2.name)
-              + (lv ? '<b>L' + lv + '</b>' : '') + '</span>';
-          }).join("")
-        : '<span class="noprop">还没有地产</span>';
-      return '<div class="pcard' + (act ? " act" : "") + (p.alive ? "" : " dead")
-        + '" style="--pc:' + p.color + '">'
-        + '<div class="pn"><i style="background:' + p.color + '"></i>'
-        + esc(p.name) + (act ? '<em>行动中</em>' : '') + '</div>'
-        + '<div class="pk">总资产</div>'
-        + '<div class="pv">' + money(p.totalAsset) + '</div>'
-        + '<div class="pbar"><i style="width:' + pct.toFixed(1) + '%"></i></div>'
-        + '<div class="pm">现金 ' + money(p.cash) + ' · 地产 ' + p.propCount + ' 块</div>'
-        + '<div class="pchips">' + chips + '</div>'
-        + '<div class="pwhere">'
-        + (p.skipTurns ? '暂停 ' + p.skipTurns + ' 回合 · ' : '')
-        + '在 <b>' + esc(where) + '</b></div>'
-        + '</div>';
-    }).join("");
+  repaint("assets", sig, () => {
+    const live = game.phase !== "GAME_OVER" && game.phase !== "SETUP";
+    $("assetBox").innerHTML =
+      '<div class="abox-head"><span>玩家</span><span class="c">现金</span>'
+      + '<span class="t">总资产</span></div>'
+      + game.players.map(p => {
+        const act = live && p.pid === game.current;
+        return '<div class="arow' + (act ? " act" : "") + (p.alive ? "" : " dead") + '">'
+          + '<i style="background:' + p.color + '"></i>'
+          + '<span class="nm">' + esc(p.name) + '</span>'
+          + '<span class="cash">' + money(p.cash) + '</span>'
+          + '<span class="tot">' + money(p.totalAsset) + '</span>'
+          + '</div>';
+      }).join("");
   });
 }
 
@@ -930,7 +956,12 @@ function paintRoll(game, bci, eeg){
   if(game.phase === "SETUP"){ label = "等待开局"; enabled = false; }
   else if(game.phase === "GAME_OVER"){ label = "重新开始"; mode = "restart"; enabled = true; }
   else if(!myTurn){ label = "对手行动中"; enabled = false; }
+  else if(pawnsBusy()){ label = "结算中…"; enabled = false; }
   else if(game.phase === "END_TURN"){ label = "结束回合"; mode = "end_turn"; enabled = true; }
+  else if(game.phase !== "AWAIT_ROLL" && !$("modalBack").classList.contains("on")){
+    label = "结算中…";                     // 弹窗被节流压着，还没轮到它出场
+    enabled = false;
+  }
   else if(game.phase !== "AWAIT_ROLL"){ label = "先处理弹窗"; enabled = false; }
   else if(bci.armed && bci.phase === "ROLLING"){
     if(eeg.holding){ label = "落骰"; mode = "disarm"; enabled = true; }
@@ -993,14 +1024,21 @@ function hideModal(){
   $("modalBox").innerHTML = "";
 }
 function bindModal(){
-  $("modalBox").querySelectorAll("[data-rounds]").forEach(b => {
-    b.onclick = () => {
-      selRounds = Number(b.dataset.rounds);
-      $("modalBox").querySelectorAll("[data-rounds]").forEach(x => {
-        x.classList.toggle("on", Number(x.dataset.rounds) === selRounds);
-      });
+  const ri = $("roundInput");
+  if(ri){
+    ri.oninput = () => {
+      const v = parseInt(ri.value, 10);
+      selRounds = clamp(isFinite(v) ? v : selRounds, 10, 99);
     };
-  });
+    ri.onblur = () => { ri.value = selRounds; };          // 输错了就给回一个合法值
+    ri.onkeydown = e => {
+      if(e.key === "Enter"){
+        const go = $("modalBox").querySelector('[data-act="start_game"]');
+        if(go) go.click();
+      }
+    };
+    setTimeout(() => { ri.focus(); ri.select(); }, 40);
+  }
   $("modalBox").querySelectorAll("[data-act]").forEach(b => {
     b.onclick = () => {
       const act = b.dataset.act;
@@ -1010,7 +1048,14 @@ function bindModal(){
         hideModal();
         return;
       }
-      if(act === "start_game"){ post("/api/start", {rounds: selRounds}); return; }
+      if(act === "start_game"){
+        if(ri){
+          const v = parseInt(ri.value, 10);
+          selRounds = clamp(isFinite(v) ? v : selRounds, 10, 99);
+        }
+        post("/api/start", {rounds: selRounds});
+        return;
+      }
       if(act === "newgame"){ post("/api/reset", {}); return; }
       const idx = b.dataset.idx == null ? undefined : Number(b.dataset.idx);
       post("/api/action", idx == null ? {type:act} : {type:act, idx:idx});
@@ -1042,6 +1087,9 @@ function paintModals(game){
       }
       html = cosmetic ? cosmetic.html : null;
     }
+    // 动作动画（棋子走动）和事件播报都没走完，先别把弹窗糊上去。
+    // 注意只拦"要弹"的，不拦"要关"的——关闭必须立即生效。
+    if(html && !pacedReady()) return;
   }
 
   if(html){
@@ -1052,9 +1100,11 @@ function paintModals(game){
   }
 }
 
+/* 只有玩家自己触发的事件才弹动画卡；AI 的转盘、命运走事件栏就够了
+   ——否则三家 AI 轮流动手，屏幕上一半时间盖着别人的弹窗。 */
 function detectCosmetic(game){
   const c = game.lastCard, w = game.lastWheel, p = game.lastPay;
-  if(w && !seen["w" + w.id]){
+  if(w && w.pid === 0 && !seen["w" + w.id]){
     seen["w" + w.id] = 1;
     const deg = w.sector * 60 + 30;
     return {ttl: 3000, html:
@@ -1067,7 +1117,7 @@ function detectCosmetic(game){
       + (w.pause ? '<br>暂停 ' + w.pause + ' 回合' : "")
       + '</div></div><div class="mclose"><button class="btn" data-act="close">确定</button></div>'};
   }
-  if(c && !seen["c" + c.id]){
+  if(c && c.pid === 0 && !seen["c" + c.id]){
     seen["c" + c.id] = 1;
     return {ttl: 2800, html:
       '<div class="mtitle">命运</div>'
@@ -1093,26 +1143,15 @@ function detectCosmetic(game){
 
 function modalSetup(game){
   if(selRounds == null) selRounds = game.maxRounds || 10;   // 默认沿用上一局
-  const opts = [6, 8, 10, 12];
-  if(!opts.includes(selRounds)) opts.push(selRounds);
-  opts.sort((a, b) => a - b);
+  selRounds = clamp(Math.round(selRounds), 10, 99);
   return '<div class="mtitle">专注力大富翁 · 北京</div>'
-    + '<div class="msub">28 格 · 三级升级 · 打满回合比总资产</div>'
-    + '<div class="mbody">'
-    +   '<div class="ruleline"><b>走格子</b>落在景点就能买下。同一景点最多升到三级，'
-    +     '观光费涨到地价的 10% / 25% / 60%；升级费是地价的 6 成和 9 成。</div>'
-    +   '<div class="ruleline"><b>掷骰靠专注</b>按住空格（接设备则保持专注）越稳越久，'
-    +     '骰点越高，最多 6 点。不满 3 秒算无效、不消耗回合；超过 12 秒封顶 5 点。</div>'
-    +   '<div class="ruleline"><b>怎么赢</b>打满所选回合后按 <b>总资产</b> 排名——'
-    +     '现金 + 全部地价 + 已付的升级费。现金不生息，所以钱要投出去。</div>'
-    +   '<div class="ruleline"><b>两个小游戏</b>落格触发，赢了 +¥300、输了无惩罚：'
-    +     '运动想象赛车（<b>← →</b> 变道）、专注力拔河（按住 <b>空格</b>）。</div>'
+    + '<div class="msub">这一局打多少回合？</div>'
+    + '<div class="roundinput">'
+    +   '<input id="roundInput" type="number" inputmode="numeric" min="10" max="99" '
+    +     'step="1" value="' + selRounds + '">'
+    +   '<span>回合</span>'
     + '</div>'
-    + '<div class="rlabel" style="margin-top:15px;display:block">结算回合数</div>'
-    + '<div class="roundpick">'
-    +   opts.map(n => '<button data-rounds="' + n + '"' +
-          (n === selRounds ? ' class="on"' : '') + '>' + n + ' 回合</button>').join("")
-    + '</div>'
+    + '<div class="mhint">可填 10 – 99；打满后按总资产排名</div>'
     + '<div class="mrow"><button class="btn primary" data-act="start_game">开始对局</button></div>';
 }
 
@@ -1362,6 +1401,9 @@ let holding = false;
 
 function bindControls(){
   document.addEventListener("keydown", e => {
+    // 正在开局弹窗里输回合数时，别把按键当成游戏操作
+    const tag = e.target && e.target.tagName;
+    if(tag === "INPUT" || tag === "TEXTAREA") return;
     // 小游戏中方向键 = 变道
     if(S && S.game.phase === "MINIGAME" && S.minigame && S.minigame.kind === "race"){
       if(e.code === "ArrowLeft" || e.code === "ArrowRight"){
@@ -1383,6 +1425,8 @@ function bindControls(){
     }
   });
   document.addEventListener("keyup", e => {
+    const tag = e.target && e.target.tagName;
+    if(tag === "INPUT" || tag === "TEXTAREA") return;
     if(e.code === "Space"){
       e.preventDefault();
       holding = false;
