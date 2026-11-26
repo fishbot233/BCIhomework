@@ -26,12 +26,14 @@
     "noise_sd": 2.2
   },
   "fsm": {
+    "_note": "t_idle_s：点了「开始掷骰」却一直未越过 θ进 的兜底时长，超时则本次不消耗回合。",
     "dwell_in_s": 0.75,
     "dwell_out_s": 0.6,
     "t_min_s": 3.0,
     "t_max_s": 12.0,
     "t_warn_s": 9.0,
     "t_cool_s": 1.5,
+    "t_idle_s": 8.0,
     "sqi_min": 40.0,
     "sigma_ref": 10.0
   },
@@ -71,10 +73,39 @@
     "ei_focus": 0.2
   },
   "game": {
+    "_note": "max_rounds = 10 为设计文档 4.10 的定稿值：第 10 回合结束后按总资产排名。",
     "n_ai": 2,
     "difficulty": "normal",
-    "max_rounds": 60,
+    "max_rounds": 10,
     "ai_delay_s": 0.9
+  },
+  "minigame": {
+    "_note": "两个小游戏轮流出现在 13 号（赛车）与 24 号（拔河）格。无脑机时赛车用左右方向键、拔河用空格键。",
+    "reward": 300,
+    "race": {
+      "_note": "imagery_s 为想象期区间（需求 2–4 秒）；effort_th/effort_need 是代理判据：1−专注度 超过 effort_th 的时间占比需达到 effort_need。",
+      "lanes": 3,
+      "win_s": 20.0,
+      "imagery_s": [2.0, 4.0],
+      "prompt_s": 0.9,
+      "result_s": 0.45,
+      "effort_th": 0.50,
+      "effort_need": 0.55,
+      "reward": 300
+    },
+    "tug": {
+      "_note": "mode=alpha 时用放松（1−专注度）推球，=beta 时用专注度推球。把球推过 target 并保持 hold_s 秒即胜；warmup_s 是开局的「握绳」时间，球不动。",
+      "duration_s": 30.0,
+      "target": 0.80,
+      "hold_s": 5.0,
+      "warmup_s": 1.5,
+      "mode": "alpha",
+      "opponent": 0.75,
+      "opponent_wave": 0.12,
+      "opponent_hz": 0.32,
+      "gain": 0.50,
+      "reward": 300
+    }
   },
   "storage": {
     "enabled": false,

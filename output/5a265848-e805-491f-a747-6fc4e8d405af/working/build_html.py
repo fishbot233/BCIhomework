@@ -18,7 +18,10 @@ C_HEADBG = "#E8EEF7"
 C_CODEBG = "#F5F7FA"
 
 def esc(t):
-    return (t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    # 文档里有大量数学/代码写法（`a < b`、`P ≥ 0.15`），直接转义成 &lt; 的话
+    # Word 里会原样显示 "&lt;"。这里换成全角尖括号，视觉上等价且不会被二次转义。
+    t = t.replace("<", "\uff1c").replace(">", "\uff1e")
+    return t.replace("&", "&amp;")
 
 def inline(t):
     t = esc(t)

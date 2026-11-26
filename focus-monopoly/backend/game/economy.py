@@ -1,127 +1,133 @@
-"""经济规则：租金、垄断、建设、抵押、资产估值。"""
+"""经济规则：观光费、升级、转盘、变卖、总资产。
+
+与标准大富翁的差别（详见设计说明书 4.3 / 4.4 / 4.7 / 4.10）：
+
+- 只有三级，`level` 取值 1/2/3，买下即一级；
+- 没有颜色组，也没有「集齐翻倍」，观光费只看等级；
+- 没有抵押，缺钱只能变卖（地价 × 80%，已投入的升级费不返还）；
+- 胜负看总资产 = 现金 + Σ(地价 + 已付升级费)。
+
+数值全部从地价派生，不手写，避免改价时漏改某一行。
+"""
 
 from __future__ import annotations
 
-from .board import BOARD, GROUPS, PROPERTY_IDS, RAILROAD_IDS, UTILITY_IDS
+from .board import (
+    BOARD, GAS_IDS, HOTEL_IDS, PROPERTY_IDS, Square,
+)
 
-RAILROAD_RENT = {1: 25, 2: 50, 3: 100, 4: 200}
-UTILITY_MULT = {1: 4, 2: 10}
+# ---- 加油站 / 酒店：共用一套六扇区转盘 -------------------------------
+#
+#   扇区        1    2    3    4    5     6
+#   加油站倍率  ×1   ×1   ×2   ×2   ×3    免单
+#   酒店天数    1    1    2    2    3     今日客满
+#
+# 「免单 / 今日客满」都落在第 6 扇区，是同一个泄压阀：占 1/6，把最坏体验
+# 的概率压低，同时保留紧张感。
 
+GAS_BASE = 50
+HOTEL_BASE = 60
+GAS_MULT = (1, 1, 2, 2, 3, 0)
+HOTEL_DAYS = (1, 1, 2, 2, 3, 0)
+SECTORS = 6
 
-def group_ids(group: str) -> list[int]:
-    return [s.idx for s in BOARD if s.group == group]
-
-
-def owns_group(player, group: str) -> bool:
-    ids = group_ids(group)
-    return bool(ids) and all(i in player.props for i in ids)
-
-
-def rent_for(sq, owner, dice: int) -> tuple[int, str]:
-    """返回 (租金, 说明)。抵押中的地产不收租。"""
-    if sq.idx not in owner.props:
-        return 0, "无主"
-
-    st = owner.props[sq.idx]
-    if st.get("mortgaged"):
-        return 0, "已抵押，不收租"
-
-    if sq.kind == "property":
-        level = st.get("level", 0)
-        if level > 0:
-            return sq.rents[level], f"{level} 级建筑"
-        base = sq.rents[0]
-        if owns_group(owner, sq.group):
-            return base * 2, "垄断，空地租金翻倍"
-        return base, "空地"
-
-    if sq.kind == "railroad":
-        n = sum(1 for i in RAILROAD_IDS if i in owner.props)
-        return RAILROAD_RENT.get(n, 25), f"持有 {n} 座车站"
-
-    if sq.kind == "utility":
-        n = sum(1 for i in UTILITY_IDS if i in owner.props)
-        mult = UTILITY_MULT.get(n, 4)
-        return dice * mult, f"骰点 {dice} × {mult}"
-
-    return 0, ""
+SELL_RATE = 0.80          # 变卖所得 = 地价 × 80%
+MAX_LEVEL = 3
 
 
-def can_build(player, sq, all_owners) -> tuple[bool, str]:
-    """均匀建设：同组内房屋数差不得超过 1。"""
+def rent_of(sq: Square, level: int) -> int:
+    """景点观光费。level 从 1 起。"""
     if sq.kind != "property":
-        return False, "该格不可建设"
-    if sq.idx not in player.props:
-        return False, "尚未拥有该地产"
-    if player.props[sq.idx].get("mortgaged"):
-        return False, "抵押中，不能建设"
-    if not owns_group(player, sq.group):
-        return False, "尚未集齐同色组"
+        return 0
+    lv = max(1, min(MAX_LEVEL, int(level)))
+    return int(sq.rents[lv - 1])
 
-    level = player.props[sq.idx].get("level", 0)
-    if level >= 5:
-        return False, "已建成酒店"
 
-    for i in group_ids(sq.group):
-        if i not in player.props:
-            return False, "同组内有地产未持有"
-        if player.props[i].get("mortgaged"):
-            return False, "同组内有地产处于抵押状态"
-        if player.props[i].get("level", 0) < level:
-            return False, "需先补齐同组内较低等级的建筑"
+def upgrade_fee(sq: Square, level: int) -> int:
+    """由 level 升到 level+1 的费用；已满级返回 0。"""
+    if sq.kind != "property" or level >= MAX_LEVEL:
+        return 0
+    return int(sq.upgrade_cost[level - 1])
 
-    if player.cash < sq.house_cost:
-        return False, "现金不足"
+
+def can_upgrade(player, idx: int) -> tuple[bool, str]:
+    st = player.props.get(idx)
+    if st is None:
+        return False, "尚未拥有该地块"
+    sq = BOARD[idx]
+    if sq.kind != "property":
+        return False, "该地块不可升级"
+    lv = int(st.get("level", 1))
+    if lv >= MAX_LEVEL:
+        return False, "已满级"
+    fee = upgrade_fee(sq, lv)
+    if player.cash < fee:
+        return False, f"现金不足（需 ¥{fee}）"
     return True, ""
 
 
-def can_mortgage(player, idx: int) -> tuple[bool, str]:
-    if idx not in player.props:
-        return False, "未持有"
-    st = player.props[idx]
-    if st.get("mortgaged"):
-        return False, "已抵押"
-    if st.get("level", 0) > 0:
-        return False, "需先拆除建筑"
-    return True, ""
+def wheel_spin(kind: str, sector: int) -> dict:
+    """转盘结果。kind = gas / hotel，sector = 0..5。"""
+    s = int(sector) % SECTORS
+    if kind == "gas":
+        mult = GAS_MULT[s]
+        return {
+            "kind": "gas", "sector": s, "mult": mult,
+            "amount": 0 if mult == 0 else GAS_BASE * mult,
+            "free": mult == 0,
+            "label": "免单" if mult == 0 else f"油价 ×{mult}",
+            "pause": 0,
+        }
+    days = HOTEL_DAYS[s]
+    return {
+        "kind": "hotel", "sector": s, "days": days, "mult": days,
+        "amount": 0 if days == 0 else HOTEL_BASE * days,
+        "free": days == 0,
+        "label": "今日客满" if days == 0 else f"入住 {days} 天",
+        "pause": days,
+    }
 
 
-def mortgage_value(price: int) -> int:
-    return price // 2
+def sell_value(sq: Square) -> int:
+    """变卖所得。升级费不返还——否则「临时升级抬价」会成为无风险套利。"""
+    return int(round(sq.price * SELL_RATE))
 
 
-def redeem_cost(price: int) -> int:
-    return int(round(price * 0.55))
-
-
-def building_value(player) -> int:
-    total = 0
-    for idx, st in player.props.items():
-        sq = BOARD[idx]
-        lv = st.get("level", 0)
-        if lv and sq.house_cost:
-            total += lv * sq.house_cost
-    return total
-
-
-def property_value(player, idx: int) -> int:
+def prop_value(player, idx: int) -> int:
+    """单块地产在总资产里的账面值 = 地价 + 已付升级费。"""
     sq = BOARD[idx]
     st = player.props.get(idx, {})
-    v = 0 if st.get("mortgaged") else sq.price
-    if st.get("level"):
-        v += st["level"] * sq.house_cost
-    return v
+    return int(sq.price + int(st.get("invested", 0)))
+
+
+def property_count(player) -> int:
+    return len(player.props)
 
 
 def total_asset(player) -> int:
-    return player.cash + sum(property_value(player, i) for i in player.props)
+    """总资产 = 现金 + Σ(地价 + 已付升级费)。这是胜负判定口径。"""
+    return int(player.cash + sum(prop_value(player, i) for i in player.props))
 
 
+# 兼容旧名字：前端和快照里同时给出 totalAsset / netWorth
 def net_worth(player) -> int:
-    """用于排名：现金 + 地产（抵押按 0.5 计）+ 建筑。"""
-    cash = player.cash
-    for idx, st in player.props.items():
-        sq = BOARD[idx]
-        cash += sq.price * (0.5 if st.get("mortgaged") else 1.0)
-        cash += st.get("level", 0) * sq.house_cost * 0.5
-    return int(cash)
+    return total_asset(player)
+
+
+def group_ids(_group: str) -> list[int]:
+    """保留空实现：颜色组已取消，但 ai.py / 老测试可能还会调。"""
+    return []
+
+
+def owns_group(_player, _group: str) -> bool:
+    return False
+
+
+def market_summary() -> dict:
+    return {
+        "properties": len(PROPERTY_IDS),
+        "gas": len(GAS_IDS),
+        "hotels": len(HOTEL_IDS),
+        "maxLevel": MAX_LEVEL,
+        "sellRate": SELL_RATE,
+    }

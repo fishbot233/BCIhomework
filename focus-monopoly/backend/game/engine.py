@@ -1,7 +1,23 @@
 """回合引擎：棋盘状态的唯一权威。
 
 放在服务端而非前端，原因很直接：骰点由脑机判定决定，如果判定在前端做，
-打开浏览器控制台改个变量就能一直掷 6。
+打开浏览器控制台改个变量就能一直掷 6。同理，小游戏的胜负与奖金也在
+服务端结算。
+
+**阶段（phase）**
+    AWAIT_ROLL      等当前玩家掷骰（人类走 FSM，AI 直接随机）
+    AWAIT_BUY       落在无主地块，等「买入 / 放弃」
+    AWAIT_UPGRADE   落在自己的地块且未满级，等「升级 / 不升级」
+    AWAIT_MINIGAME  落在小游戏格，等「接受 / 放弃」
+    MINIGAME        小游戏进行中（由 Session 驱动，引擎只等结果）
+    AWAIT_SELL      现金不足，等玩家变卖地产
+    END_TURN        本回合已结算
+    GAME_OVER       第 10 回合已结束
+
+**胜负**
+第 10 回合结束后按总资产排名，而不是破产淘汰。这一条改变了整个游戏的
+策略重心：破产淘汰是生存博弈，最优解是保守攒钱；总资产排名是投资博弈，
+最优解是把钱投出去——因为现金不增值，地产会（通过观光费）增值。
 """
 
 from __future__ import annotations
@@ -11,10 +27,19 @@ from dataclasses import dataclass, field
 
 from . import ai as ai_mod
 from . import economy
-from .board import BOARD, GO_SALARY, JAIL_POS, START_CASH, board_payload
-from .cards import CHANCE, CHEST
+from .board import BOARD, GO_SALARY, JAIL_POS, LEN, START_CASH, board_payload
+from .cards import FATE
 
 COLORS = ["#2F6FEB", "#E0653B", "#3E9E62", "#B05BC4"]
+
+PHASE_ROLL = "AWAIT_ROLL"
+PHASE_BUY = "AWAIT_BUY"
+PHASE_UPGRADE = "AWAIT_UPGRADE"
+PHASE_MINIGAME = "AWAIT_MINIGAME"
+PHASE_PLAYING = "MINIGAME"
+PHASE_SELL = "AWAIT_SELL"
+PHASE_END = "END_TURN"
+PHASE_OVER = "GAME_OVER"
 
 
 @dataclass
@@ -25,10 +50,9 @@ class Player:
     style: str = "balanced"
     cash: int = START_CASH
     pos: int = 0
-    props: dict = field(default_factory=dict)   # idx -> {"level": int, "mortgaged": bool}
-    in_jail: bool = False
-    jail_turns: int = 0
-    jail_cards: int = 0
+    # idx -> {"level": 1..3, "invested": 已付升级费}
+    props: dict = field(default_factory=dict)
+    skip_turns: int = 0          # 被酒店/被抓走暂停的回合数
     alive: bool = True
     color: str = "#2F6FEB"
 
@@ -36,11 +60,13 @@ class Player:
         return {
             "pid": self.pid, "name": self.name, "isAi": self.is_ai,
             "cash": self.cash, "pos": self.pos, "alive": self.alive,
-            "inJail": self.in_jail, "jailTurns": self.jail_turns,
-            "jailCards": self.jail_cards, "color": self.color,
-            "netWorth": economy.net_worth(self),
+            "skipTurns": self.skip_turns, "color": self.color,
             "propCount": len(self.props),
-            "props": {str(k): v for k, v in self.props.items()},
+            "totalAsset": economy.total_asset(self),
+            "netWorth": economy.total_asset(self),
+            "props": {str(k): {"level": int(v.get("level", 1)),
+                               "invested": int(v.get("invested", 0))}
+                      for k, v in self.props.items()},
         }
 
 
@@ -52,7 +78,7 @@ class GameEngine:
         self.players = [Player(0, "你", False, color=COLORS[0])]
         names = ["AI-阿尔法", "AI-贝塔", "AI-伽马"]
         styles = ["balanced", "aggressive", "conservative"]
-        for i in range(n_ai):
+        for i in range(max(0, min(3, n_ai))):
             self.players.append(Player(i + 1, names[i % 3], True, styles[i % 3],
                                        color=COLORS[(i + 1) % 4]))
 
@@ -60,23 +86,28 @@ class GameEngine:
         for p in self.players[1:]:
             p.cash = int(START_CASH * factor)
 
-        self.max_rounds = int(self.cfg.get("max_rounds", 60))
+        self.max_rounds = int(self.cfg.get("max_rounds", 10))
         self.turn_idx = 0
         self.round = 1
         self.turn_no = 0
-        self.phase = "AWAIT_ROLL"     # AWAIT_ROLL / AWAIT_BUY / END_TURN / GAME_OVER
+        self.phase = PHASE_ROLL
         self.dice = 0
         self.pending: dict | None = None
-        self.rest_pending: int = 0        # 待结算的疲劳恢复量（免费停车 / 监狱停留）
+        self.payment: dict | None = None      # AWAIT_SELL 的待付账单
+        self.active_minigame: str | None = None
+        self.rest_pending: int = 0
         self.winner: int | None = None
+        self.ranking: list[dict] = []
         self.last_roll: dict | None = None
+        self.last_wheel: dict | None = None
+        self.last_card: dict | None = None
+        self.last_pay: dict | None = None
         self.log: list[dict] = []
         self._seq = 0
-        self._chance = list(range(len(CHANCE)))
-        self._chest = list(range(len(CHEST)))
-        self.rng.shuffle(self._chance)
-        self.rng.shuffle(self._chest)
-        self.log_line("对局开始，每人 ¥%d 起始资金" % START_CASH)
+        self._fate = list(range(len(FATE)))
+        self.rng.shuffle(self._fate)
+        self.log_line(f"对局开始，共 {self.max_rounds} 回合，每人 ¥{START_CASH} 起始资金，"
+                      f"结束时总资产最多者获胜")
 
     # ------------------------------------------------------------------ 工具
     @property
@@ -86,8 +117,8 @@ class GameEngine:
     def log_line(self, text: str, kind: str = "info"):
         self._seq += 1
         self.log.append({"seq": self._seq, "text": text, "kind": kind})
-        if len(self.log) > 120:
-            del self.log[:40]
+        if len(self.log) > 160:
+            del self.log[:60]
 
     def owner_of(self, idx: int) -> Player | None:
         for p in self.players:
@@ -98,317 +129,443 @@ class GameEngine:
     def alive_players(self) -> list[Player]:
         return [p for p in self.players if p.alive]
 
+    def player_by_pid(self, pid: int | None) -> Player | None:
+        if pid is None:
+            return None
+        for p in self.players:
+            if p.pid == pid:
+                return p
+        return None
+
     # ------------------------------------------------------------------ 掷骰
     def apply_roll(self, dice: int, detail: dict | None = None) -> list[dict]:
-        if self.phase != "AWAIT_ROLL" or self.winner is not None:
+        if self.phase != PHASE_ROLL or self.winner is not None:
             return []
 
         p = self.current
         dice = max(1, min(6, int(dice)))
         self.dice = dice
-        self.last_roll = detail or {}
+        self.pending = None
+        self.payment = None
+        self.last_roll = dict(detail or {})
         self.last_roll["dice"] = dice
         self.log_line(f"{p.name} 掷出 {dice} 点", "roll")
 
-        if p.in_jail:
-            if dice >= 5:
-                p.in_jail = False
-                p.jail_turns = 0
-                self.log_line(f"{p.name} 出狱成功")
-            else:
-                p.jail_turns += 1
-                if p.jail_turns >= 3:
-                    self._pay(p, 50, None, "出狱罚金")
-                    p.in_jail = False
-                    p.jail_turns = 0
-                    self.log_line("三回合未出狱，缴纳 ¥50 后出狱，本回合不移动", "money")
-                else:
-                    self.log_line(f"{p.name} 未通过出狱判定（{dice} < 5），继续留在监狱（疲劳 −30）")
-                    self.rest_pending = 30
-                self.phase = "END_TURN"
-                return []
-
         self._move_steps(p, dice)
-        if self.phase != "AWAIT_BUY":
-            self.phase = "END_TURN"
         return []
 
     # ------------------------------------------------------------------ 移动
     def _move_steps(self, p: Player, steps: int):
         start = p.pos
-        p.pos = (p.pos + steps) % 40
-        if p.pos < start:
+        p.pos = (p.pos + steps) % LEN
+        wrapped = p.pos < start
+        if wrapped or (p.pos == 0 and steps > 0):
             p.cash += GO_SALARY
             self.log_line(f"{p.name} 经过起点，领取 ¥{GO_SALARY}", "money")
         self.log_line(f"{p.name} 移动 {steps} 格，到达「{BOARD[p.pos].name}」")
-        self._land(p, 0)
+        self._land(p)
 
-    def _move_to(self, p: Player, idx: int, collect_go: bool = True):
-        if collect_go and idx < p.pos:
-            p.cash += GO_SALARY
-            self.log_line(f"{p.name} 经过起点，领取 ¥{GO_SALARY}", "money")
-        p.pos = idx % 40
+    def _move_to(self, p: Player, idx: int):
+        p.pos = int(idx) % LEN
         self.log_line(f"{p.name} 移动到「{BOARD[p.pos].name}」")
-        self._land(p, 1)
+        self._land(p)
 
     # ------------------------------------------------------------------ 落点
-    def _land(self, p: Player, depth: int):
+    def _land(self, p: Player):
         sq = BOARD[p.pos]
+        self.phase = PHASE_END       # 默认无事；下面任何分支可以改写
 
-        if sq.kind in ("property", "railroad", "utility"):
+        if sq.purchasable:
             owner = self.owner_of(sq.idx)
             if owner is None:
                 if p.cash >= sq.price:
-                    self.pending = {"type": "buy", "idx": sq.idx}
-                    self.phase = "AWAIT_BUY"
-                    self.log_line(f"「{sq.name}」无主，可花 ¥{sq.price} 购入")
+                    self.pending = {"type": "buy", "idx": sq.idx, "price": sq.price,
+                                    "name": sq.name, "kind": sq.kind,
+                                    "rent": sq.rents[0] if sq.rents else 0}
+                    self.phase = PHASE_BUY
+                    self.log_line(f"「{sq.name}」无主，售价 ¥{sq.price}，可买入")
                 else:
-                    self.log_line(f"「{sq.name}」价格 ¥{sq.price}，现金不足，放弃")
+                    self.log_line(f"「{sq.name}」售价 ¥{sq.price}，现金不足，放弃")
             elif owner.pid == p.pid:
-                self.log_line(f"「{sq.name}」是自己的地产")
+                if sq.kind != "property":
+                    self.log_line(f"「{sq.name}」是自己的生意，自用不付费")
+                    return
+                lv = int(p.props[sq.idx].get("level", 1))
+                if lv >= economy.MAX_LEVEL:
+                    self.log_line(f"「{sq.name}」已到三级，无需再投入")
+                    return
+                fee = economy.upgrade_fee(sq, lv)
+                if p.cash < fee:
+                    self.log_line(f"「{sq.name}」可升级，但现金不足（需 ¥{fee}）")
+                    return
+                self.pending = {
+                    "type": "upgrade", "idx": sq.idx, "name": sq.name,
+                    "level": lv, "cost": fee,
+                    "rentNow": economy.rent_of(sq, lv),
+                    "rentNext": economy.rent_of(sq, lv + 1),
+                }
+                self.phase = PHASE_UPGRADE
+                self.log_line(f"「{sq.name}」可升级至 {lv + 1} 级，费用 ¥{fee}")
             else:
-                rent, why = economy.rent_for(sq, owner, self.dice)
-                if rent <= 0:
-                    self.log_line(f"「{sq.name}」{why}")
+                if sq.kind == "property":
+                    lv = int(owner.props[sq.idx].get("level", 1))
+                    rent = economy.rent_of(sq, lv)
+                    self.log_line(f"「{sq.name}」为 {owner.name} 所有（L{lv}），"
+                                  f"观光费 ¥{rent}")
+                    self._pay(p, rent, owner, f"{sq.name} 观光费（L{lv}）")
                 else:
-                    self._pay(p, rent, owner, f"租金（{why}）")
+                    res = economy.wheel_spin(sq.kind, self.rng.randrange(economy.SECTORS))
+                    self._wheel(p, owner, sq, res)
             return
 
-        if sq.kind == "tax":
-            self._pay(p, sq.tax, None, sq.name)
+        if sq.kind == "fate":
+            self._draw(p)
             return
 
-        if sq.kind == "chance":
-            self._draw(p, CHANCE, self._chance, depth)
-            return
-
-        if sq.kind == "chest":
-            self._draw(p, CHEST, self._chest, depth)
+        if sq.kind == "minigame":
+            kind = sq.game or "race"
+            title = "运动想象赛车" if kind == "race" else "专注力拔河"
+            self.pending = {"type": "minigame", "idx": sq.idx, "game": kind,
+                            "title": title, "reward": self._minigame_reward()}
+            self.phase = PHASE_MINIGAME
+            self.log_line(f"到达小游戏格：{title}（奖金 ¥{self._minigame_reward()}，失败无惩罚）")
             return
 
         if sq.kind == "gotojail":
             p.pos = JAIL_POS
-            p.in_jail = True
-            p.jail_turns = 0
-            self.log_line(f"{p.name} 被送进监狱")
+            p.skip_turns += 2
+            self.log_line(f"{p.name} 被送进监狱（格 {JAIL_POS}），暂停 2 回合", "danger")
             return
 
         if sq.kind == "free":
-            self.log_line(f"{p.name} 停在免费停车，本回合无事发生，疲劳 −40")
+            self.log_line(f"{p.name} 停在免费停车，本回合无事发生")
             self.rest_pending = 40
             return
 
-    # ------------------------------------------------------------------ 卡牌
-    def _draw(self, p: Player, deck: list, order: list[int], depth: int):
-        i = order.pop(0)
-        order.append(i)
-        card = deck[i]
-        self.log_line(f"{p.name} 抽到：{card['text']}", "card")
+        if sq.kind == "jail":
+            self.log_line(f"{p.name} 只是来探监，无事发生")
+            return
+
+        if sq.kind == "go":
+            self.log_line(f"{p.name} 停在起点")
+            return
+
+    def _wheel(self, visitor: Player, owner: Player, sq, res: dict) -> None:
+        self.last_wheel = {
+            "id": self._seq + 1, "name": sq.name, "kind": res["kind"],
+            "sector": res["sector"], "label": res["label"],
+            "amount": res["amount"], "free": res["free"],
+            "owner": owner.name, "visitor": visitor.name,
+            "pause": res.get("pause", 0),
+        }
+        self.log_line(f"{visitor.name} 在「{sq.name}」转盘：{res['label']}", "card")
+        if res["free"]:
+            self.log_line("指针落在免单扇区，无需支付")
+            return
+        if res.get("pause"):
+            visitor.skip_turns += int(res["pause"])
+            self.log_line(f"{visitor.name} 在酒店入住 {res['pause']} 天，"
+                          f"暂停 {res['pause']} 回合", "warn")
+        self._pay(visitor, res["amount"], owner, f"{sq.name} 转盘（{res['label']}）")
+
+    # ------------------------------------------------------------------ 命运
+    def _draw(self, p: Player) -> None:
+        i = self._fate.pop(0)
+        self._fate.append(i)
+        card = FATE[i]
         eff = card["effect"]
         kind = eff["kind"]
+        self.last_card = {
+            "id": self._seq + 1, "cardId": card["id"], "text": card["text"],
+            "kind": kind, "delta": eff.get("delta", 0),
+            "turns": eff.get("turns", 0), "player": p.name,
+        }
+        self.log_line(f"{p.name} 抽到命运：{card['text']}", "card")
 
         if kind == "cash":
-            if eff["delta"] >= 0:
-                p.cash += eff["delta"]
-                self.log_line(f"收入 ¥{eff['delta']}", "money")
+            delta = int(eff.get("delta", 0))
+            if delta >= 0:
+                p.cash += delta
+                self.log_line(f"收入 ¥{delta}", "money")
             else:
-                self._pay(p, -eff["delta"], None, card["text"])
-        elif kind == "move_to":
-            self._move_to(p, eff["pos"], eff.get("collect_go", True))
-        elif kind == "nearest":
-            target = eff["target"]
-            ids = [s.idx for s in BOARD if s.kind == target]
-            nxt = min(ids, key=lambda i: (i - p.pos) % 40)
-            self._move_to(p, nxt, True)
-        elif kind == "per_building":
-            total = 0
-            for idx, st in p.props.items():
-                lv = st.get("level", 0)
-                total += eff["hotel"] if lv >= 5 else eff["house"] * lv
-            if total:
-                self._pay(p, total, None, f"{card['text']}（{total}）")
-            else:
-                self.log_line("没有建筑，无需支付")
-        elif kind == "jail_card":
-            p.jail_cards += 1
-        elif kind == "back":
-            p.pos = (p.pos - eff["n"]) % 40
-            self.log_line(f"{p.name} 后退至「{BOARD[p.pos].name}」")
-            self._land(p, depth + 1)
-        elif kind == "go_to_jail":
+                self._pay(p, -delta, None, card["text"])
+        elif kind == "jail":
             p.pos = JAIL_POS
-            p.in_jail = True
-            p.jail_turns = 0
-            self.log_line(f"{p.name} 被送进监狱")
-        elif kind == "collect_each":
-            got = 0
-            for other in self.alive_players():
-                if other.pid == p.pid:
-                    continue
-                self._pay(other, eff["amount"], p, "董事会决议")
-                got += eff["amount"]
-            self.log_line(f"{p.name} 共收到 ¥{got}", "money")
+            turns = int(eff.get("turns", 1))
+            p.skip_turns += turns
+            self.log_line(f"{p.name} 被送进监狱（格 {JAIL_POS}），暂停 {turns} 回合", "danger")
+        elif kind == "pause":
+            turns = int(eff.get("turns", 1))
+            p.skip_turns += turns
+            self.log_line(f"{p.name} 暂停 {turns} 回合（原地不动）", "warn")
 
     # ------------------------------------------------------------------ 金钱
-    def _pay(self, payer: Player, amount: int, to: Player | None, reason: str):
+    def _record_pay(self, payer: Player, to: Player | None, amount: int, reason: str):
+        self.last_pay = {
+            "id": self._seq + 1, "fromPid": payer.pid, "from": payer.name,
+            "toPid": to.pid if to is not None else None,
+            "to": to.name if to is not None else "银行",
+            "amount": int(amount), "reason": reason,
+        }
+
+    def _pay(self, payer: Player, amount: int, to: Player | None, reason: str) -> bool:
         amount = int(amount)
         if amount <= 0:
-            return
-        if payer.cash < amount:
-            self._raise_funds(payer, amount)
-        if payer.cash < amount:
+            return True
+        if payer.cash >= amount:
+            payer.cash -= amount
+            if to is not None and to.alive:
+                to.cash += amount
+            self._record_pay(payer, to, amount, reason)
+            if to is not None:
+                self.log_line(f"{payer.name} 支付 ¥{amount} 给 {to.name}（{reason}）", "money")
+            else:
+                self.log_line(f"{payer.name} 支付 ¥{amount}（{reason}）", "money")
+            return True
+
+        if payer.is_ai:
+            self._auto_sell(payer, amount)
+            if payer.cash >= amount:
+                payer.cash -= amount
+                if to is not None and to.alive:
+                    to.cash += amount
+                self._record_pay(payer, to, amount, reason)
+                self.log_line(f"{payer.name} 变卖后支付 ¥{amount}（{reason}）", "money")
+                return True
             self._bankrupt(payer, to)
-            return
-        payer.cash -= amount
-        if to is not None:
-            to.cash += amount
-            self.log_line(f"{payer.name} 支付 ¥{amount} 给 {to.name}（{reason}）", "money")
-        else:
-            self.log_line(f"{payer.name} 支付 ¥{amount}（{reason}）", "money")
+            return True
 
-    def _raise_funds(self, p: Player, need: int):
-        """先拆房、再抵押，尽量凑够现金。"""
-        guard = 0
-        while p.cash < need and guard < 60:
-            guard += 1
-            sold = False
-            for idx, st in list(p.props.items()):
-                if st.get("level", 0) > 0:
-                    st["level"] -= 1
-                    p.cash += BOARD[idx].house_cost // 2
-                    self.log_line(f"{p.name} 拆除 {BOARD[idx].name} 一级建筑，回收 ¥{BOARD[idx].house_cost // 2}", "money")
-                    sold = True
-                    break
-            if sold:
-                continue
-            for idx, st in list(p.props.items()):
-                if not st.get("mortgaged") and st.get("level", 0) == 0:
-                    st["mortgaged"] = True
-                    p.cash += economy.mortgage_value(BOARD[idx].price)
-                    self.log_line(f"{p.name} 抵押 {BOARD[idx].name}", "money")
-                    sold = True
-                    break
-            if not sold:
+        # 人类玩家：进入变卖阶段，由前端弹窗逐块卖出
+        self.payment = {"need": amount, "amount": amount,
+                        "toPid": to.pid if to is not None else None,
+                        "reason": reason}
+        self.phase = PHASE_SELL
+        self.log_line(f"{payer.name} 现金不足（需 ¥{amount}，现有 ¥{payer.cash}），请变卖地产", "warn")
+        return False
+
+    def _auto_sell(self, p: Player, need: int) -> int:
+        """AI 缺钱时的变卖：先卖便宜的、等级低的，尽量保住高收益地块。"""
+        got = 0
+        order = sorted(p.props.keys(),
+                       key=lambda i: (int(p.props[i].get("level", 1)), BOARD[i].price))
+        for idx in order:
+            if p.cash >= need:
                 break
+            got += self._sell_one(p, idx)
+        return got
 
-    def _bankrupt(self, p: Player, creditor: Player | None):
+    def _sell_one(self, p: Player, idx: int) -> int:
+        sq = BOARD[idx]
+        value = economy.sell_value(sq)
+        p.cash += value
+        p.props.pop(idx, None)
+        self.log_line(f"{p.name} 变卖「{sq.name}」，得 ¥{value}（地价 {int(economy.SELL_RATE * 100)}%，"
+                      f"升级费不返还）", "money")
+        return value
+
+    def _bankrupt(self, p: Player, creditor: Player | None) -> None:
         p.alive = False
-        self.log_line(f"{p.name} 破产出局", "danger")
-        for idx, st in list(p.props.items()):
-            if creditor is not None and creditor.alive:
-                creditor.props[idx] = st
-            p.props.pop(idx, None)
-        if creditor is not None and creditor.alive:
-            creditor.cash += max(0, p.cash)
         p.cash = 0
+        for idx in list(p.props.keys()):
+            p.props.pop(idx, None)
+        self.log_line(f"{p.name} 破产出局，地产收归银行变为无主", "danger")
+        self.payment = None
+        self.pending = None
+        self.phase = PHASE_END
         self.check_over()
 
     # ------------------------------------------------------------------ 玩家动作
     def buy(self) -> bool:
-        if self.phase != "AWAIT_BUY" or not self.pending:
+        if self.phase != PHASE_BUY or not self.pending:
             return False
-        idx = self.pending["idx"]
+        idx = int(self.pending["idx"])
         sq = BOARD[idx]
         p = self.current
         if p.cash < sq.price:
             return False
         p.cash -= sq.price
-        p.props[idx] = {"level": 0, "mortgaged": False}
-        self.log_line(f"{p.name} 购入「{sq.name}」，支付 ¥{sq.price}", "money")
+        p.props[idx] = {"level": 1, "invested": 0}
+        self.log_line(f"{p.name} 买入「{sq.name}」，支付 ¥{sq.price}", "money")
         self.pending = None
-        self.phase = "END_TURN"
+        self.phase = PHASE_END
         return True
 
-    def decline(self):
-        if self.phase != "AWAIT_BUY":
+    def decline(self) -> None:
+        if self.phase != PHASE_BUY or not self.pending:
             return
-        idx = self.pending["idx"] if self.pending else None
-        self.log_line(f"{self.current.name} 放弃购买「{BOARD[idx].name}」（拍卖规则待接入）")
+        idx = int(self.pending["idx"])
+        self.log_line(f"{self.current.name} 放弃购买「{BOARD[idx].name}」")
         self.pending = None
-        self.phase = "END_TURN"
+        self.phase = PHASE_END
 
-    def build(self, idx: int) -> bool:
+    def upgrade(self) -> bool:
+        if self.phase != PHASE_UPGRADE or not self.pending:
+            return False
+        idx = int(self.pending["idx"])
+        p = self.current
+        ok, why = economy.can_upgrade(p, idx)
+        if not ok:
+            self.log_line(f"无法升级：{why}")
+            return False
+        sq = BOARD[idx]
+        lv = int(p.props[idx].get("level", 1))
+        fee = economy.upgrade_fee(sq, lv)
+        p.cash -= fee
+        p.props[idx]["level"] = lv + 1
+        p.props[idx]["invested"] = int(p.props[idx].get("invested", 0)) + fee
+        self.log_line(f"{p.name} 将「{sq.name}」升级至 L{lv + 1}，支付 ¥{fee}；"
+                      f"观光费 {economy.rent_of(sq, lv)} → {economy.rent_of(sq, lv + 1)}", "money")
+        self.pending = None
+        self.phase = PHASE_END
+        return True
+
+    def skip_upgrade(self) -> None:
+        if self.phase != PHASE_UPGRADE:
+            return
+        idx = int(self.pending["idx"]) if self.pending else None
+        if idx is not None:
+            self.log_line(f"{self.current.name} 暂不升级「{BOARD[idx].name}」")
+        self.pending = None
+        self.phase = PHASE_END
+
+    def accept_minigame(self) -> str | None:
+        if self.phase != PHASE_MINIGAME or not self.pending:
+            return None
+        self.active_minigame = str(self.pending.get("game", "race"))
+        self.phase = PHASE_PLAYING
+        self.log_line(f"{self.current.name} 接受小游戏挑战")
+        return self.active_minigame
+
+    def decline_minigame(self) -> None:
+        if self.phase != PHASE_MINIGAME:
+            return
+        self.log_line(f"{self.current.name} 放弃小游戏（无惩罚）")
+        self.pending = None
+        self.active_minigame = None
+        self.phase = PHASE_END
+
+    def _minigame_reward(self) -> int:
+        mg = self.cfg.get("minigame", {}) or {}
+        return int(mg.get("reward", 300))
+
+    def finish_minigame(self, won: bool, reward: int, message: str = "") -> None:
+        p = self.current
+        reward = int(reward) if won else 0
+        if reward:
+            p.cash += reward
+        label = "成功" if won else "失败"
+        extra = f"，奖金 ¥{reward}" if reward else "，无奖金"
+        self.log_line(f"{p.name} 小游戏{label}{extra}" + (f"（{message}）" if message else ""),
+                      "money" if won else "info")
+        self.active_minigame = None
+        self.pending = None
+        self.phase = PHASE_END
+
+    def sell(self, idx: int) -> bool:
+        if self.phase != PHASE_SELL or not self.payment:
+            return False
         p = self.current
         if idx not in p.props:
             return False
-        sq = BOARD[idx]
-        ok, why = economy.can_build(p, sq, None)
-        if not ok:
-            self.log_line(f"无法建设：{why}")
-            return False
-        p.cash -= sq.house_cost
-        p.props[idx]["level"] = p.props[idx].get("level", 0) + 1
-        lv = p.props[idx]["level"]
-        name = "酒店" if lv >= 5 else f"{lv} 级"
-        self.log_line(f"{p.name} 将「{sq.name}」建设至 {name}，支付 ¥{sq.house_cost}", "money")
+        self._sell_one(p, idx)
+        need = int(self.payment["need"])
+        # 够付就结账；已经卖光还是不够，也没必要让玩家再点一次「结账」
+        if p.cash >= need or not p.props:
+            self._settle_payment()
         return True
 
-    def mortgage(self, idx: int) -> bool:
-        p = self.current
-        ok, why = economy.can_mortgage(p, idx)
-        if not ok:
-            self.log_line(f"无法抵押：{why}")
-            return False
-        p.props[idx]["mortgaged"] = True
-        p.cash += economy.mortgage_value(BOARD[idx].price)
-        self.log_line(f"{p.name} 抵押「{BOARD[idx].name}」，获得 ¥{economy.mortgage_value(BOARD[idx].price)}", "money")
-        return True
+    def end_sell(self) -> None:
+        """放弃继续变卖：够付就付，不够就破产。"""
+        if self.phase != PHASE_SELL:
+            return
+        self._settle_payment()
 
-    def redeem(self, idx: int) -> bool:
+    def _settle_payment(self) -> None:
+        bill = self.payment or {}
+        self.payment = None
         p = self.current
-        st = p.props.get(idx)
-        if not st or not st.get("mortgaged"):
-            return False
-        cost = economy.redeem_cost(BOARD[idx].price)
-        if p.cash < cost:
-            self.log_line("现金不足，无法赎回")
-            return False
-        p.cash -= cost
-        st["mortgaged"] = False
-        self.log_line(f"{p.name} 赎回「{BOARD[idx].name}」，支付 ¥{cost}", "money")
-        return True
+        amount = int(bill.get("amount", 0))
+        to = self.player_by_pid(bill.get("toPid"))
+        if p.cash >= amount:
+            p.cash -= amount
+            if to is not None and to.alive:
+                to.cash += amount
+            self._record_pay(p, to, amount, bill.get("reason", "支付"))
+            self.log_line(f"{p.name} 支付 ¥{amount}"
+                          + (f" 给 {to.name}" if to else "")
+                          + f"（{bill.get('reason', '支付')}）", "money")
+            self.phase = PHASE_END
+        else:
+            self._bankrupt(p, to)
 
     def take_rest(self) -> int:
-        """取走本回合待结算的疲劳恢复量（免费停车 / 蹲监狱）。"""
         v = self.rest_pending
         self.rest_pending = 0
         return v
 
-    def finish_by_wealth(self):
-        alive = self.alive_players() or self.players
-        best = max(alive, key=lambda p: economy.net_worth(p))
-        self.winner = best.pid
-        self.phase = "GAME_OVER"
-        self.log_line(f"达到 {self.max_rounds} 回合上限，{best.name} 以净资产 ¥{economy.net_worth(best)} 领先，对局结束", "danger")
-
-    def end_turn(self):
-        if self.phase != "END_TURN" or self.winner is not None:
+    # ------------------------------------------------------------------ 回合推进
+    def end_turn(self) -> None:
+        if self.phase != PHASE_END or self.winner is not None:
             return
         self.turn_no += 1
         self.pending = None
-        alive = self.alive_players()
-        if len(alive) <= 1:
-            self.check_over()
-            return
+        self.payment = None
+        self.active_minigame = None
+        self._advance_turn()
+
+    def _advance_turn(self) -> None:
+        total = len(self.players)
+        guard = 0
+        while guard < total * 4:
+            guard += 1
+            nxt = (self.turn_idx + 1) % total
+            if nxt == 0:
+                self.round += 1
+            self.turn_idx = nxt
+            q = self.players[nxt]
+            if not q.alive:
+                continue
+            if q.skip_turns > 0:
+                q.skip_turns -= 1
+                self.log_line(f"{q.name} 在酒店休息，跳过本回合"
+                              f"（还剩 {q.skip_turns} 回合）", "warn")
+                continue
+            break
+
         if self.round > self.max_rounds:
             self.finish_by_wealth()
             return
-        for step in range(1, len(self.players) + 1):
-            nxt = (self.turn_idx + step) % len(self.players)
-            if self.players[nxt].alive:
-                if nxt <= self.turn_idx:
-                    self.round += 1
-                self.turn_idx = nxt
-                break
-        self.phase = "AWAIT_ROLL"
+        if len(self.alive_players()) <= 1:
+            self.check_over()
+            return
+        self.phase = PHASE_ROLL
 
-    def check_over(self):
+    def finish_by_wealth(self) -> None:
+        alive = self.alive_players() or self.players
+        ranked = sorted(alive, key=lambda p: (economy.total_asset(p), p.cash, len(p.props)),
+                        reverse=True)
+        self.ranking = [
+            {"pid": p.pid, "name": p.name, "cash": p.cash,
+             "props": len(p.props), "totalAsset": economy.total_asset(p)}
+            for p in ranked
+        ]
+        best = ranked[0]
+        self.winner = best.pid
+        self.phase = PHASE_OVER
+        self.round = min(self.round, self.max_rounds)     # 展示用：不显示「第 11/10 回合」
+        self.log_line(f"第 {self.max_rounds} 回合结束，{best.name} 以总资产 "
+                      f"¥{economy.total_asset(best)} 位列第一", "danger")
+
+    def check_over(self) -> None:
         alive = self.alive_players()
         if len(alive) <= 1:
             self.winner = alive[0].pid if alive else -1
-            self.phase = "GAME_OVER"
-            name = alive[0].name if alive else "无人"
-            self.log_line(f"对局结束，{name} 获胜", "danger")
+            self.phase = PHASE_OVER
+            self.ranking = [{"pid": p.pid, "name": p.name, "cash": p.cash,
+                             "props": len(p.props), "totalAsset": economy.total_asset(p)}
+                            for p in sorted(alive, key=lambda x: economy.total_asset(x),
+                                            reverse=True)]
+            self.log_line(f"对局结束，{alive[0].name if alive else '无人'} 获胜", "danger")
 
     # ------------------------------------------------------------------ AI
     def is_ai_turn(self) -> bool:
@@ -417,38 +574,69 @@ class GameEngine:
     def ai_act(self) -> str:
         """执行一步 AI 行为，返回动作名，供服务端做节流。"""
         p = self.current
-        if self.phase == "AWAIT_ROLL":
+        if self.winner is not None or not p.is_ai:
+            return "idle"
+
+        if self.phase == PHASE_ROLL:
             self.apply_roll(self.rng.randint(1, 6), {"source": "ai"})
             return "roll"
-        if self.phase == "AWAIT_BUY" and self.pending:
-            idx = self.pending["idx"]
-            sq = BOARD[idx]
-            if ai_mod.should_buy(p, sq, p.style):
+
+        if self.phase == PHASE_BUY and self.pending:
+            idx = int(self.pending["idx"])
+            if ai_mod.should_buy(p, BOARD[idx], p.style):
                 self.buy()
                 return "buy"
             self.decline()
             return "decline"
-        if self.phase == "END_TURN":
-            idx = ai_mod.choose_build(p, p.style)
-            if idx is not None:
-                self.build(idx)
-                return "build"
+
+        if self.phase == PHASE_UPGRADE and self.pending:
+            idx = int(self.pending["idx"])
+            fee = int(self.pending.get("cost", 0))
+            cfg = ai_mod.STYLES.get(p.style, ai_mod.STYLES["balanced"])
+            if (p.cash >= fee * cfg["upgrade"]
+                    and p.cash - fee >= cfg["reserve"]
+                    and ai_mod.choose_upgrade(p, p.style) is not None):
+                self.upgrade()
+                return "upgrade"
+            self.skip_upgrade()
+            return "skip_upgrade"
+
+        if self.phase == PHASE_MINIGAME:
+            # AI 没有脑机，用一次均匀骰模拟挑战（设计 4.8）
+            won = self.rng.randint(1, 6) >= 4
+            self.finish_minigame(won, self._minigame_reward(),
+                                 "AI 无脑机，掷骰判定")
+            return "minigame"
+
+        if self.phase == PHASE_SELL:
+            self.end_sell()
+            return "sell"
+
+        if self.phase == PHASE_END:
             self.end_turn()
             return "end"
+
         return "idle"
 
     # ------------------------------------------------------------------ 快照
     def snapshot(self) -> dict:
+        cur = self.current
         return {
             "round": self.round,
+            "maxRounds": self.max_rounds,
             "turnNo": self.turn_no,
             "phase": self.phase,
             "dice": self.dice,
-            "current": self.current.pid,
+            "current": cur.pid,
             "pending": self.pending,
+            "payment": self.payment,
             "winner": self.winner,
+            "ranking": self.ranking,
             "players": [p.to_dict() for p in self.players],
-            "log": self.log[-16:],
+            "log": self.log[-40:],
             "lastRoll": self.last_roll,
+            "lastWheel": self.last_wheel,
+            "lastCard": self.last_card,
+            "lastPay": self.last_pay,
             "board": board_payload(),
         }

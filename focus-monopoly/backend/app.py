@@ -22,8 +22,9 @@
     GET  /api/state           一次性快照
     GET  /api/events          SSE 快照流
     POST /api/hold            空格按下 / 松开
+    POST /api/mg              小游戏输入（方向键 / 空格）
     POST /api/abort           主动放弃本次检定
-    POST /api/action          买地 / 建房 / 抵押 / 结束回合
+    POST /api/action          买入 / 升级 / 变卖 / 接受小游戏 / 结束回合
     POST /api/calibrate       开始 / 取消校准
     POST /api/poor_contact    模拟电极接触不良
     POST /api/reset           重开一局
@@ -43,7 +44,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
-from . import settings
+from . import minigames, settings
 from .acquisition.base import AttentionProvider, DeviceError
 from .acquisition.simulator import SpaceHoldSimulator
 from .bci.calibrate import Calibrator, Stage
@@ -51,7 +52,7 @@ from .bci.fatigue import Fatigue
 from .bci.fsm import Phase as FsmPhase
 from .bci.fsm import RollFSM
 from .game.board import board_payload
-from .game.engine import GameEngine
+from .game.engine import PHASE_PLAYING, GameEngine
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND = os.path.join(ROOT, "frontend")
@@ -102,14 +103,24 @@ class Session:
         self.ei = float("nan")
         self._stuck_t0 = None
         self._stuck_warned = False
+        # 「开始掷骰」是一次显式的武装动作：点之前状态机不动，点之后才开始记录。
+        # 这样计量条的出现时机由玩家决定（设计 2.2 / 5.2），而不是「一越线就开打」。
+        self.armed = False
+        self.armed_t0 = 0.0
+        self.t_idle = float(cfg["fsm"].get("t_idle_s", 8.0))
         self.curve: deque = deque(maxlen=1600)
         self.events: deque = deque(maxlen=24)
         self._seq = 0
         self.last_result: Optional[dict] = None
         self.ai_timer = 0.0
-        self._ai_built = False
         self.started = time.monotonic()
         self._t_prev = time.monotonic()
+
+        # 小游戏：引擎只负责「什么时候开始 / 什么时候结算」，玩法本身
+        # 由 backend/minigames 里的对象驱动，两边通过 phase 交接。
+        self.mg_cfg = _clean(cfg.get("minigame", {}) or {})
+        self.minigame: Optional[minigames.MiniGame] = None
+        self.mg_source = "eeg" if getattr(self.provider.adapter, "kind", "index") == "raw" else "keys"
 
         self.engine = self._new_engine()
 
@@ -139,9 +150,17 @@ class Session:
     # ------------------------------------------------------------------ 装配
     def _new_engine(self) -> GameEngine:
         g = _clean(self.cfg["game"])
+        g["minigame"] = {"reward": int(self.mg_cfg.get("reward", 300))}
         return GameEngine(g, seed=None,
                           n_ai=int(g.get("n_ai", 2)),
                           difficulty=g.get("difficulty", "normal"))
+
+    def _mg_config(self, kind: str) -> dict:
+        """取某个小游戏的参数：顶层 reward 兜底，kind 子表覆盖。"""
+        base = dict(self.mg_cfg)
+        sub = dict(base.pop(kind, {}) or {})
+        sub.setdefault("reward", int(base.get("reward", 300)))
+        return sub
 
     def _make_device(self, cfg: dict):
         dev = cfg["device"]
@@ -231,6 +250,7 @@ class Session:
             sample = self.provider.poll()
             if sample is not None:
                 self._on_sample(sample, dt)
+            self._pump_minigame(dt)
             self._pump_ai(dt)
             self._publish(now)
 
@@ -253,6 +273,25 @@ class Session:
         if not self._fsm_active():
             if self.fsm.phase != FsmPhase.IDLE:
                 self.fsm.reset()
+            self.armed = False
+            return
+
+        # 武装之前不推进状态机：玩家可能还在读界面
+        if not self.armed:
+            if self.fsm.phase != FsmPhase.IDLE:
+                self.fsm.reset()
+            return
+
+        # 兜底：点了「开始掷骰」却一直不起伏，说明玩家没在配合（或在发呆骗超时）。
+        # 8 秒后自动收摊，本次不消耗回合。用墙钟计时，理由同 _watch_anchor_stuck。
+        if (self.fsm.phase == FsmPhase.IDLE
+                and time.monotonic() - self.armed_t0 > self.t_idle):
+            self.armed = False
+            self.fsm.reset()
+            fn = getattr(self.adapter, "set_holding", None)
+            if callable(fn):
+                fn(False)
+            self.toast(f"{self.t_idle:.0f} 秒内未越过 θ进，本次掷骰未开始（不消耗回合）", "warn")
             return
 
         th_e, th_x = self.fatigue.apply(self.base_enter, self.base_exit)
@@ -314,6 +353,55 @@ class Session:
         q = "宽容模式（调节幅度偏小）" if r.get("quality") == "lenient" else "校准通过"
         self.toast(f"校准完成，{q}：θ_enter={self.base_enter:.0f}，θ_exit={self.base_exit:.0f}", "ok")
 
+    # ------------------------------------------------------------------ 武装
+    def _arm(self) -> None:
+        """点「开始掷骰」：进入记录状态。"""
+        if not self._fsm_active() or self.armed:
+            return
+        self.armed = True
+        self.armed_t0 = time.monotonic()
+        self.fsm.reset()
+        raw = getattr(self.adapter, "kind", "index") == "raw"
+        fn = getattr(self.adapter, "set_holding", None)
+        if callable(fn) and not raw:
+            fn(True)          # 键盘/模拟源：点按钮等价于按住不放
+            self.toast("开始记录：按住不放，越久骰点越高；点「落骰」结束", "ok")
+        else:
+            self.toast("开始记录：把专注度推到 θ进 以上并保持", "ok")
+
+    def _disarm(self) -> None:
+        """点「落骰」：松开保持，让状态机自然结算。
+
+        注意这里**不能**调 abort——abort 会把骰点直接记成 1，而「落骰」
+        在语义上等于键盘路径的"松开按键"：专注度掉下去、跌破 θ出、驻留
+        0.6 秒后按四分量正常结算。鼠标玩家和键盘玩家必须拿到同一套判定，
+        否则只用鼠标的人永远掷出 1 点。
+        """
+        if not self.armed:
+            return
+        fn = getattr(self.adapter, "set_holding", None)
+        if callable(fn):
+            fn(False)
+        if self.fsm.phase == FsmPhase.ROLLING:
+            return                      # 等 a 跌破 θ出 后由 _on_roll 收尾
+        self.armed = False
+        self.fsm.reset()
+        self.toast("已取消本次掷骰（不消耗回合）", "warn")
+
+    def _abort(self) -> None:
+        """点「放弃」/ 按 Esc：明确放弃，骰点记 1。"""
+        if not self.armed:
+            return
+        fn = getattr(self.adapter, "set_holding", None)
+        if callable(fn):
+            fn(False)
+        if self.fsm.phase == FsmPhase.ROLLING:
+            self._apply_events(self.fsm.abort(time.monotonic()))
+        else:
+            self.armed = False
+            self.fsm.reset()
+            self.toast("已取消本次掷骰（不消耗回合）", "warn")
+
     # ------------------------------------------------------------------ 状态机事件
     def _apply_events(self, events: list[dict]) -> None:
         for ev in events:
@@ -330,6 +418,7 @@ class Session:
 
     def _on_roll(self, ev: dict) -> None:
         self.last_result = ev
+        self.armed = False
         reason = ev.get("reason")
 
         if reason in ("too_short", "no_valid_sample"):
@@ -365,6 +454,51 @@ class Session:
             except Exception:                 # noqa: BLE001
                 traceback.print_exc()
 
+    # ------------------------------------------------------------------ 小游戏
+    def _pump_minigame(self, dt: float) -> None:
+        """把 tick 的心跳转给小游戏。
+
+        小游戏自己不知道脑机是什么：它只拿到 source 和一个已经归一化好的
+        观测。设备路径给 `a`（0–100），键盘路径给 `hold`。这条边界让两个
+        玩法在没有放大器时也能完整跑通。
+        """
+        g = self.engine
+        if g.phase != PHASE_PLAYING:
+            return
+        mg = self.minigame
+        if mg is None:
+            g.finish_minigame(False, 0, "小游戏未初始化")
+            return
+        if mg.finished:
+            g.finish_minigame(mg.won, mg.reward, mg.message)
+            kind = "ok" if mg.won else "info"
+            self.toast(mg.message or ("小游戏成功" if mg.won else "小游戏失败"), kind)
+            return
+
+        obs = {
+            "source": self.mg_source,
+            "a": self.a,
+            "sqi": self.sqi,
+            "hold": bool(getattr(self.adapter, "holding", False)),
+            "a_ref": float(self.fsm.th_enter if self.fsm.th_enter else self.base_enter),
+        }
+        try:
+            mg.tick(dt, obs)
+        except Exception:                     # noqa: BLE001
+            traceback.print_exc()
+            g.finish_minigame(False, 0, "小游戏异常结束")
+
+    def _start_minigame(self, kind: str) -> None:
+        try:
+            cfg = self._mg_config(kind)
+            seed = int(time.monotonic() * 1000) & 0x7FFFFFFF
+            self.minigame = minigames.make(kind, cfg, seed=seed)
+            self.minigame.start(self.mg_source)
+        except Exception:                     # noqa: BLE001
+            traceback.print_exc()
+            self.minigame = None
+            self.engine.finish_minigame(False, 0, "小游戏启动失败")
+
     # ------------------------------------------------------------------ AI
     def _pump_ai(self, dt: float) -> None:
         g = self.engine
@@ -372,25 +506,16 @@ class Session:
             self.ai_timer = 0.0
             return
         self.ai_timer += dt
+        # 小游戏阶段给一点停顿，否则 AI 那一步会瞬间跳过、日志来不及读
         if self.ai_timer < self.ai_delay:
             return
         self.ai_timer = 0.0
 
-        # AI 每回合最多建一次房。否则它会停在 END_TURN 里一格一格地连建，
-        # 直到现金见底，日志里刷出一长串「建设至 N 级」。
-        if g.phase == "END_TURN" and self._ai_built:
-            g.end_turn()
-            self._after_end_turn()
-            return
-
         act = g.ai_act()
-        if act == "build":
-            self._ai_built = True
-        elif act == "end":
+        if act == "end":
             self._after_end_turn()
 
     def _after_end_turn(self) -> None:
-        self._ai_built = False
         rest = self.engine.take_rest()
         if rest:
             before = self.fatigue.level
@@ -418,9 +543,19 @@ class Session:
             if callable(fn):
                 fn(bool(cmd.get("holding")))
 
+        elif op == "mg":
+            mg = self.minigame
+            if mg is not None and not mg.finished:
+                mg.command(dict(cmd.get("cmd") or {}))
+
+        elif op == "arm":
+            self._arm()
+
+        elif op == "disarm":
+            self._disarm()
+
         elif op == "abort":
-            if self.fsm.phase == FsmPhase.ROLLING:
-                self._apply_events(self.fsm.abort(time.monotonic()))
+            self._abort()
 
         elif op == "poor_contact":
             fn = getattr(self.adapter, "inject_poor_contact", None)
@@ -461,18 +596,27 @@ class Session:
             g.buy()
         elif a == "decline":
             g.decline()
+        elif a == "upgrade":
+            g.upgrade()
+        elif a == "skip_upgrade":
+            g.skip_upgrade()
+        elif a == "minigame_accept":
+            kind = g.accept_minigame()
+            if kind:
+                self._start_minigame(kind)
+        elif a == "minigame_decline":
+            g.decline_minigame()
+        elif a == "sell":
+            g.sell(int(cmd.get("idx", -1)))
+        elif a == "end_sell":
+            g.end_sell()
         elif a == "end_turn":
             g.end_turn()
             self._after_end_turn()
-        elif a == "build":
-            g.build(int(cmd.get("idx", -1)))
-        elif a == "mortgage":
-            g.mortgage(int(cmd.get("idx", -1)))
-        elif a == "redeem":
-            g.redeem(int(cmd.get("idx", -1)))
 
     def _reset(self) -> None:
         self.engine = self._new_engine()
+        self.minigame = None
         self.fatigue = Fatigue(**_clean(self.cfg["fatigue"]))
         self.base_enter = float(self.cfg["thresholds"]["default_enter"])
         self.base_exit = float(self.cfg["thresholds"]["default_exit"])
@@ -486,7 +630,6 @@ class Session:
         self.last_result = None
         self.curve.clear()
         self.ai_timer = 0.0
-        self._ai_built = False
         fn = getattr(self.adapter, "reset", None)
         if callable(fn):
             fn()
@@ -517,8 +660,10 @@ class Session:
                 "calib": self.calibrator.to_dict(),
                 "last": self.last_result,
                 "active": self._fsm_active(),
+                "armed": self.armed,
             },
             "game": g,
+            "minigame": self.minigame.to_dict() if self.minigame is not None else None,
             "events": list(self.events)[-6:],
         }
         self.version += 1
@@ -614,6 +759,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/hold":
             s.cmds.put({"op": "hold", "holding": bool(body.get("holding"))})
+        elif p == "/api/arm":
+            s.cmds.put({"op": "arm" if body.get("on", True) else "disarm"})
+        elif p == "/api/mg":
+            s.cmds.put({"op": "mg", "cmd": body if isinstance(body, dict) else {}})
         elif p == "/api/abort":
             s.cmds.put({"op": "abort"})
         elif p == "/api/action":
