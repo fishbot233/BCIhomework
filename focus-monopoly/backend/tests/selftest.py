@@ -2,8 +2,8 @@
 
     python -m backend.tests.selftest
 
-覆盖八组：棋盘完整性、计分单调性、超时封顶、信号失效、经济规则、
-回合引擎、小游戏、整局可结束。
+覆盖九组：棋盘完整性、计分单调性、超时封顶、信号失效、经济规则、
+开局与记录、回合引擎、整局可结束、两个小游戏。
 """
 
 from __future__ import annotations
@@ -207,8 +207,48 @@ def test_economy():
 
 
 # --------------------------------------------------------------------- 6 引擎
+def test_setup():
+    section("[6] 开局与记录")
+    eng = GameEngine({"max_rounds": 10}, seed=3, n_ai=2)
+    check(eng.phase == "SETUP", "新建的引擎停在 SETUP，等玩家选回合数", eng.phase)
+    check(eng.log == [], "开局前不写日志（弹窗还没确认）", str(len(eng.log)))
+
+    eng.apply_roll(6)
+    check(eng.phase == "SETUP" and eng.players[0].pos == 0,
+          "SETUP 阶段掷骰无效（防止绕过开局弹窗）")
+    check(not eng.is_ai_turn(), "SETUP 阶段 AI 不动")
+
+    ok = eng.start_game(8)
+    check(ok and eng.phase == "AWAIT_ROLL", "start_game 后进入掷骰阶段", eng.phase)
+    check(eng.max_rounds == 8, "回合数按开局弹窗的选择生效", str(eng.max_rounds))
+    check(len(eng.log) == 1 and eng.log[0]["pid"] == -1,
+          "开局那条日志与具体玩家无关（pid=-1）", str(eng.log))
+    check(not eng.start_game(12), "重复调用 start_game 会被忽略")
+
+    eng2 = GameEngine({"max_rounds": 10}, seed=4, n_ai=2)
+    eng2.start_game()
+    eng2.apply_roll(3)
+    pids = [e["pid"] for e in eng2.log]
+    kinds = {e["kind"] for e in eng2.log}
+    check(all("pid" in e and "r" in e for e in eng2.log),
+          "每条日志都带行动者与回合号")
+    check(pids.count(0) >= 2 and pids[0] == -1,
+          "玩家事件记在 0 号名下，开局那条不在任何人名下", str(pids))
+    check("roll" in kinds, "掷骰日志的 kind 是 roll", str(kinds))
+
+    # 跳过回合的日志应该记在被跳过的人名下，而不是当前行动者
+    eng3 = GameEngine({"max_rounds": 10}, seed=5, n_ai=2)
+    eng3.start_game()
+    eng3.players[0].skip_turns = 1
+    eng3.turn_idx = 2
+    eng3.phase = "END_TURN"
+    eng3.end_turn()
+    last = eng3.log[-1]
+    check(last["pid"] == 0, "「跳过本回合」记在被跳过的人名下", str(last))
+
+
 def test_engine():
-    section("[6] 回合引擎")
+    section("[7] 回合引擎")
 
     # 升级只能在自己的地块上触发
     eng = GameEngine({"max_rounds": 10}, seed=11, n_ai=1)
@@ -277,8 +317,9 @@ def test_engine():
 
 
 def test_full_game():
-    section("[7] 整局（10 回合总资产制）")
+    section("[8] 整局（10 回合总资产制）")
     eng = GameEngine({"max_rounds": 10}, seed=2026, n_ai=3, difficulty="normal")
+    eng.start_game(10)
 
     guard = 0
     while eng.winner is None and guard < 20000:
@@ -349,7 +390,7 @@ def _run_tug(seed, hold):
 
 
 def test_minigames():
-    section("[8] 小游戏")
+    section("[9] 小游戏")
     g = _run_race(1, True)
     check(g.finished and g.won, "赛车：照提示操作 → 坚持 20 秒胜利", g.message)
     check(g.reward == 300, "赛车胜利奖金 300", str(g.reward))
@@ -399,6 +440,7 @@ def main() -> None:
     test_overload(cfg)
     test_void(cfg)
     test_economy()
+    test_setup()
     test_engine()
     test_full_game()
     test_minigames()

@@ -25,6 +25,8 @@
     POST /api/mg              小游戏输入（方向键 / 空格）
     POST /api/abort           主动放弃本次检定
     POST /api/action          买入 / 升级 / 变卖 / 接受小游戏 / 结束回合
+    POST /api/start           开局（带所选回合数）
+    GET  /api/log             完整对局记录（事件栏旁边的「全部记录」用）
     POST /api/calibrate       开始 / 取消校准
     POST /api/poor_contact    模拟电极接触不良
     POST /api/reset           重开一局
@@ -80,6 +82,8 @@ class Session:
         self.tick_hz = int(cfg["server"].get("tick_hz", 20))
         self.sse_hz = int(cfg["server"].get("sse_hz", 10))
         self.ai_delay = float(cfg["game"].get("ai_delay_s", 0.9))
+        # 上一局选的回合数：重开时作为默认值带回开局弹窗
+        self.max_rounds_pref = int(cfg["game"].get("max_rounds", 10))
 
         self.fatigue = Fatigue(**_clean(cfg["fatigue"]))
         self.base_enter = float(cfg["thresholds"]["default_enter"])
@@ -150,6 +154,7 @@ class Session:
     # ------------------------------------------------------------------ 装配
     def _new_engine(self) -> GameEngine:
         g = _clean(self.cfg["game"])
+        g["max_rounds"] = int(self.max_rounds_pref)
         g["minigame"] = {"reward": int(self.mg_cfg.get("reward", 300))}
         return GameEngine(g, seed=None,
                           n_ai=int(g.get("n_ai", 2)),
@@ -584,8 +589,26 @@ class Session:
         elif op == "action":
             self._game_action(cmd)
 
+        elif op == "start_game":
+            self._start_game(cmd.get("rounds"))
+
         elif op == "reset":
             self._reset()
+
+    def _start_game(self, rounds) -> None:
+        """开局：确定回合数并离开 SETUP。"""
+        try:
+            n = int(rounds) if rounds else self.max_rounds_pref
+        except (TypeError, ValueError):
+            n = self.max_rounds_pref
+        n = max(4, min(20, n))
+        if not self.engine.start_game(n):
+            return                    # 已经在进行中，忽略重复点击
+        self.max_rounds_pref = n
+        self.minigame = None
+        self.armed = False
+        self.fsm.reset()
+        self.toast(f"第 1/{n} 回合，你先手——点「开始掷骰」", "ok")
 
     def _game_action(self, cmd: dict) -> None:
         g = self.engine
@@ -617,6 +640,7 @@ class Session:
     def _reset(self) -> None:
         self.engine = self._new_engine()
         self.minigame = None
+        self.armed = False
         self.fatigue = Fatigue(**_clean(self.cfg["fatigue"]))
         self.base_enter = float(self.cfg["thresholds"]["default_enter"])
         self.base_exit = float(self.cfg["thresholds"]["default_exit"])
@@ -633,7 +657,7 @@ class Session:
         fn = getattr(self.adapter, "reset", None)
         if callable(fn):
             fn()
-        self.toast("已重开一局", "info")
+        self.toast("新的一局：选好回合数就可以开始", "info")
 
     # ------------------------------------------------------------------ 快照
     def _publish(self, now: float) -> None:
@@ -713,6 +737,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.snapshot or {"version": 0})
         if p == "/api/events":
             return self._sse()
+        if p == "/api/log":
+            with s.lock:
+                return self._json({
+                    "log": list(s.engine.log),
+                    "phase": s.engine.phase,
+                    "round": s.engine.round,
+                    "maxRounds": s.engine.max_rounds,
+                    "players": [{"pid": x.pid, "name": x.name, "color": x.color}
+                                for x in s.engine.players],
+                })
         if p == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
@@ -767,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
             s.cmds.put({"op": "abort"})
         elif p == "/api/action":
             s.cmds.put({"op": "action", "type": body.get("type"), "idx": body.get("idx")})
+        elif p == "/api/start":
+            s.cmds.put({"op": "start_game", "rounds": body.get("rounds")})
         elif p == "/api/calibrate":
             s.cmds.put({"op": "calibrate", "action": body.get("action", "start")})
         elif p == "/api/poor_contact":

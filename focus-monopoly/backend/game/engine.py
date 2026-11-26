@@ -5,6 +5,7 @@
 服务端结算。
 
 **阶段（phase）**
+    SETUP           还没开局：等玩家在介绍弹窗里选完回合数
     AWAIT_ROLL      等当前玩家掷骰（人类走 FSM，AI 直接随机）
     AWAIT_BUY       落在无主地块，等「买入 / 放弃」
     AWAIT_UPGRADE   落在自己的地块且未满级，等「升级 / 不升级」
@@ -32,6 +33,7 @@ from .cards import FATE
 
 COLORS = ["#2F6FEB", "#E0653B", "#3E9E62", "#B05BC4"]
 
+PHASE_SETUP = "SETUP"
 PHASE_ROLL = "AWAIT_ROLL"
 PHASE_BUY = "AWAIT_BUY"
 PHASE_UPGRADE = "AWAIT_UPGRADE"
@@ -90,7 +92,7 @@ class GameEngine:
         self.turn_idx = 0
         self.round = 1
         self.turn_no = 0
-        self.phase = PHASE_ROLL
+        self.phase = PHASE_SETUP       # 开局前先等玩家选回合数（见 start_game）
         self.dice = 0
         self.pending: dict | None = None
         self.payment: dict | None = None      # AWAIT_SELL 的待付账单
@@ -106,17 +108,41 @@ class GameEngine:
         self._seq = 0
         self._fate = list(range(len(FATE)))
         self.rng.shuffle(self._fate)
+
+    # ------------------------------------------------------------------ 开局
+    def start_game(self, rounds: int | None = None) -> bool:
+        """离开 SETUP，正式开始。
+
+        回合数在开局前选（设计 5.1 的开局弹窗）：它同时决定「什么时候结算」
+        和界面上的 ROUND x/y。放在 SETUP 之后的理由很实际——构造函数里
+        不该有副作用，重开一局时才能干净地回到同样的等待状态。
+        """
+        if self.phase != PHASE_SETUP:
+            return False
+        if rounds:
+            self.max_rounds = max(4, min(20, int(rounds)))
+        self.phase = PHASE_ROLL
         self.log_line(f"对局开始，共 {self.max_rounds} 回合，每人 ¥{START_CASH} 起始资金，"
-                      f"结束时总资产最多者获胜")
+                      f"结束时总资产最多者获胜", pid=-1)
+        return True
 
     # ------------------------------------------------------------------ 工具
     @property
     def current(self) -> Player:
         return self.players[self.turn_idx]
 
-    def log_line(self, text: str, kind: str = "info"):
+    def log_line(self, text: str, kind: str = "info", pid: int | None = None):
+        """记一条日志。
+
+        `pid` 是这条事件的行动者：前端用它给单行事件栏上色，让「谁在动」
+        和棋盘上的棋子颜色对上。默认取当前轮到的玩家——绝大多数事件确实
+        就发生在当前回合的玩家身上；少数例外（跳过某人的回合、破产结算、
+        对局开始）显式传入，`-1` 表示与具体玩家无关。
+        """
         self._seq += 1
-        self.log.append({"seq": self._seq, "text": text, "kind": kind})
+        actor = self.turn_idx if pid is None else pid
+        self.log.append({"seq": self._seq, "text": text, "kind": kind,
+                         "pid": int(actor), "r": int(self.round)})
         if len(self.log) > 160:
             del self.log[:60]
 
@@ -368,7 +394,7 @@ class GameEngine:
         p.cash = 0
         for idx in list(p.props.keys()):
             p.props.pop(idx, None)
-        self.log_line(f"{p.name} 破产出局，地产收归银行变为无主", "danger")
+        self.log_line(f"{p.name} 破产出局，地产收归银行变为无主", "danger", pid=p.pid)
         self.payment = None
         self.pending = None
         self.phase = PHASE_END
@@ -528,7 +554,7 @@ class GameEngine:
             if q.skip_turns > 0:
                 q.skip_turns -= 1
                 self.log_line(f"{q.name} 在酒店休息，跳过本回合"
-                              f"（还剩 {q.skip_turns} 回合）", "warn")
+                              f"（还剩 {q.skip_turns} 回合）", "warn", pid=q.pid)
                 continue
             break
 
@@ -554,7 +580,7 @@ class GameEngine:
         self.phase = PHASE_OVER
         self.round = min(self.round, self.max_rounds)     # 展示用：不显示「第 11/10 回合」
         self.log_line(f"第 {self.max_rounds} 回合结束，{best.name} 以总资产 "
-                      f"¥{economy.total_asset(best)} 位列第一", "danger")
+                      f"¥{economy.total_asset(best)} 位列第一", "danger", pid=-1)
 
     def check_over(self) -> None:
         alive = self.alive_players()
@@ -565,10 +591,12 @@ class GameEngine:
                              "props": len(p.props), "totalAsset": economy.total_asset(p)}
                             for p in sorted(alive, key=lambda x: economy.total_asset(x),
                                             reverse=True)]
-            self.log_line(f"对局结束，{alive[0].name if alive else '无人'} 获胜", "danger")
+            self.log_line(f"对局结束，{alive[0].name if alive else '无人'} 获胜", "danger", pid=-1)
 
     # ------------------------------------------------------------------ AI
     def is_ai_turn(self) -> bool:
+        if self.phase == PHASE_SETUP or self.phase == PHASE_OVER:
+            return False
         return self.current.is_ai and self.winner is None
 
     def ai_act(self) -> str:
@@ -633,7 +661,9 @@ class GameEngine:
             "winner": self.winner,
             "ranking": self.ranking,
             "players": [p.to_dict() for p in self.players],
-            "log": self.log[-40:],
+            # 事件栏一次只显示一条，这里给 8 条只是留个缓冲；
+            # 完整记录走 GET /api/log，不塞进 10 Hz 的 SSE 快照里
+            "log": self.log[-8:],
             "lastRoll": self.last_roll,
             "lastWheel": self.last_wheel,
             "lastCard": self.last_card,
